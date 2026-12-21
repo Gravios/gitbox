@@ -37,6 +37,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from . import lexicon as lx
 from .core import (
     Item,
     Stop,
@@ -248,6 +249,26 @@ def cmd_next(a, projects):
     return 0
 
 
+def cmd_lexicon(a, projects):
+    """gb lexicon status | add | update: the cli-lexicon submodule of every project."""
+    chosen_ = chosen(projects, a.project)
+    if a.lexicon_cmd == "status":
+        newest, rows = lx.status(projects, chosen_)
+        if a.json:
+            return as_json(rows)
+        say(f"cli-lexicon's newest commit: {newest[:7]}")
+        for r in rows:
+            pin = ", ".join(f"{x['file']} {(x['commit'] or 'unpinned')[:7]}" for x in r["pins"]) or "no pin"
+            sub = r["submodule"][:7] if r["submodule"] else "-"
+            hint = {"behind": "   gb lexicon update", "no submodule": "   gb lexicon add",
+                    "pins differ": "   gb lexicon update (or cli-lexicon pin)"}.get(r["state"], "")
+            say(f"{r['project']:12s} {r['state']:12s} submodule {sub:7s}  {pin}{hint}")
+        return 0
+    if a.lexicon_cmd == "add":
+        return lx.add(projects, chosen_, a, say)
+    return lx.update(projects, chosen_, a, say)
+
+
 def cmd_version(a, projects):
     v = {"tool": "gb", "package": "gitbox", "version": __version__, "python": platform.python_version(),
          "home": a.box, "package_dir": str(Path(__file__).resolve().parent)}
@@ -286,6 +307,20 @@ def build_parser():
     p = sub.add_parser("push", help="push projects left ahead of their remote")
     p.add_argument("project", nargs="*", help="only these projects (default: all)")
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would be pushed, push nothing")
+    lp = sub.add_parser("lexicon", help="cli-lexicon, the submodule external/cli-lexicon of every project: "
+                                        "status, add, update")
+    lsub = lp.add_subparsers(dest="lexicon_cmd", metavar="<what>", required=True)
+    p = lsub.add_parser("status", help="each project's submodule and pins against cli-lexicon's newest commit")
+    p.add_argument("project", nargs="*", help="a project's key (default: all)")
+    p.add_argument("--json", action="store_true", help="a JSON list on stdout")
+    for name, help_ in (("add", "add the submodule to a project, pin it, commit, push"),
+                        ("update", "move the submodule to cli-lexicon's newest commit, pin it, commit, push")):
+        p = lsub.add_parser(name, help=help_)
+        p.add_argument("project", nargs="+" if name == "add" else "*",
+                       help="a project's key" + ("" if name == "add" else " (default: every one with the submodule)"))
+        p.add_argument("--to", metavar="COMMIT", help="this commit of cli-lexicon instead of its newest")
+        p.add_argument("-n", "--dry-run", action="store_true", help="say what would happen, change nothing")
+        p.add_argument("--no-push", action="store_true", help="commit, but leave the pushing to `gb push`")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
     p = sub.add_parser("version", help="the version, the gitbox folder, Python's")
@@ -309,7 +344,7 @@ def main(argv=None):
         a.box = str(Path(a.box).resolve()) if a.box else str(home())
         projects = load_projects(a.projects, a.root)
         return {"list": cmd_list, "info": cmd_info, "next": cmd_next, "status": cmd_status, "apply": cmd_apply,
-                "push": cmd_push, "version": cmd_version}[a.cmd](a, projects)
+                "push": cmd_push, "lexicon": cmd_lexicon, "version": cmd_version}[a.cmd](a, projects)
     except Stop as e:
         print(f"gb: {e}", file=sys.stderr)
         return e.status

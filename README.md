@@ -68,7 +68,28 @@ run `gb apply` again.
 | `gb push [PROJECT]` | push clones left ahead of their remote |
 | `gb help [verb]`, `gb version` | |
 
-`list`, `status`, `info`, `next` and `version` take `--json` (a JSON list or object on stdout, nothing
+### cli-lexicon in every project
+
+Each project keeps [cli-lexicon](https://github.com/Gravios/cli-lexicon) as a submodule in
+`external/cli-lexicon`, and pins its pip dependency to the same commit. `gb lexicon` keeps them all
+in step:
+
+```bash
+gb lexicon status          # each project's submodule and pins against cli-lexicon's newest commit
+gb lexicon update -n       # what would change
+gb lexicon update          # every project to cli-lexicon's newest commit: submodule, pins, commit, push
+gb lexicon update --to 95b3b07 fk     # one project, a chosen commit
+gb lexicon add PROJECT     # a project without the submodule yet
+```
+
+For each project, `update` checks the clone as `apply` does, checks the submodule out at the commit,
+lets that cli-lexicon's own `cli-lexicon pin` write the pins, runs the project's `lexicon_after`
+(FreeDLC: `uv lock`), and commits the submodule with the files these steps changed: your own edits
+stay out of the commit, and an edited file that the update changes too stops it, nothing committed.
+cli-lexicon itself is pushed first, by `gb apply` (a `.bundle`, its commits keep their hashes), so
+the commit the projects name is on GitHub.
+
+`list`, `status`, `info`, `next`, `lexicon status` and `version` take `--json` (a JSON list or object on stdout, nothing
 else there).
 
 Exit status: 0 done; 1 a file did not apply, a check failed or a push failed; 2 a usage error or a
