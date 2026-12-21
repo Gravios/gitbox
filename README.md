@@ -132,7 +132,8 @@ gb lexicon add PROJECT     # a project without the submodule yet
 
 For each project, `update` checks the clone as `apply` does, checks the submodule out at the commit,
 lets that cli-lexicon's own `cli-lexicon pin` write the pins, runs the project's `lexicon_after`
-(FreeDLC: `uv lock`), and commits the submodule with the files these steps changed: your own edits
+(FreeDLC: `uv lock`; its program must be on PATH, which is checked for every project before any
+is changed; a step that fails puts the project back as it was), and commits the submodule with the files these steps changed: your own edits
 stay out of the commit, and an edited file that the update changes too stops it, nothing committed.
 cli-lexicon itself is pushed first, by `gb apply` (a `.bundle`, its commits keep their hashes), so
 the commit the projects name is on GitHub.

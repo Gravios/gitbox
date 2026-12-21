@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 
@@ -151,8 +153,36 @@ def _after(p: Project, say):
         say(f"{p.key}: {p.lexicon_after}")
         r = subprocess.run(p.lexicon_after, shell=True, cwd=p.dir)
         if r.returncode:
-            raise Stop(f"{p.key}: `{p.lexicon_after}` failed (exit {r.returncode}); nothing committed: "
-                       f"git -C {p.dir} status shows the changes", 1)
+            raise Stop(f"{p.key}: `{p.lexicon_after}` failed (exit {r.returncode})", 1)
+
+
+def _missing_tool(p: Project):
+    """The program a project's lexicon_after names when it is not on PATH (else "")."""
+    if not p.lexicon_after:
+        return ""
+    try:
+        words = shlex.split(p.lexicon_after)
+    except ValueError:
+        return ""
+    return words[0] if words and not shutil.which(words[0]) else ""
+
+
+def _put_back(p: Project, before_dirty, rec, saved):
+    """After a failed step everything goes back as it was: the files the update changed to their
+    commit, a file with edits of yours to those edits (`saved`), the submodule to `rec`.  Left half
+    done, the next run took the leftovers for edits of yours and committed without them."""
+    now = _dirty(p)
+    ours = [f for f in now if f not in before_dirty]
+    if ours:
+        git(p.dir, "checkout", "-q", "--", *ours, check=False)
+    for f, data in saved.items():
+        if now.get(f) != before_dirty.get(f):
+            (p.dir / f).write_bytes(data)
+            ours.append(f)
+    sub = p.dir / SUB
+    if (sub / ".git").exists():
+        git(sub, "checkout", "-q", "--detach", rec, check=False)
+    return ours
 
 
 def _commit(p: Project, before_dirty, message):
@@ -173,6 +203,13 @@ def update(projects, chosen, a, say):
     target = a.to or tip(lex)
     if a.to and len(a.to) < 40 and (lex.dir / ".git").exists():
         target = out(lex.dir, "rev-parse", f"{a.to}^{{commit}}")
+    # A project's lexicon_after must be there before ANY project is changed: found missing halfway,
+    # the projects before it were moved and pushed and the rest were not.
+    for p in chosen:
+        tool = _missing_tool(p) if p.key != lex.key and recorded(p) not in (None, target) else ""
+        if tool:
+            raise Stop(f"{p.key}: its lexicon_after, `{p.lexicon_after}`, needs {tool}, which is not on PATH; "
+                       f"nothing changed: install {tool}, or name the other projects (gb lexicon update fk ns ...)", 2)
     done = 0
     for p in chosen:
         if p.key == lex.key:
@@ -191,11 +228,17 @@ def update(projects, chosen, a, say):
                 ("" if a.no_push else " and push"))
             continue
         before = _dirty(p)
-        _checkout(p, url, target)
-        _pin(p, say)
-        _after(p, say)
-        files = _commit(p, before, f"cli-lexicon {version_at(p)} ({target[:7]})\n\n"
-                                   f"{SUB} and the pins move from {rec[:7]} to {target[:7]} (gb lexicon update).")
+        saved = {f: (p.dir / f).read_bytes() for f in before if (p.dir / f).is_file()}
+        try:
+            _checkout(p, url, target)
+            _pin(p, say)
+            _after(p, say)
+            files = _commit(p, before, f"cli-lexicon {version_at(p)} ({target[:7]})\n\n"
+                                       f"{SUB} and the pins move from {rec[:7]} to {target[:7]} (gb lexicon update).")
+        except Stop as e:
+            back = _put_back(p, before, rec, saved)
+            raise Stop(f"{e}; nothing committed, {p.key} put back as it was ({SUB} at {rec[:7]}"
+                       + (f", {', '.join(back)}" if back else "") + ")", e.status) from None
         say(f"{p.key}: committed cli-lexicon {version_at(p)} ({target[:7]}): {SUB}"
             + (f", {', '.join(files)}" if files else ""))
         if not a.no_push:

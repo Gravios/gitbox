@@ -160,6 +160,34 @@ id = 122[a-z]{{2}}
         rc, _, err = run(box, ini, "lexicon", "update", "fk")
         ok(rc == 1 and "pyproject.toml had edits of yours" in err and git(fk, "rev-parse", "HEAD") == head,
            "exit 1, nothing committed")
+        sub_at = git(fk / "external" / "cli-lexicon", "rev-parse", "HEAD")
+        ok((fk / "pyproject.toml").read_text().endswith("# mine\n") and f"@{first}" in (fk / "pyproject.toml").read_text()
+           and sub_at == first and "put back" in err, "and put back: your edit as it was, the old pin, the submodule")
+        git(fk, "checkout", "-q", "--", "pyproject.toml")
+
+        print("a lexicon_after that fails, or is not there")
+        clean = git(fk, "status", "--porcelain")
+        ini.write_text(ini.read_text().replace('lexicon_after = echo "lock again" >> uv.lock',
+                                               "lexicon_after = sh -c 'echo half >> uv.lock; exit 3'"))
+        rc, _, err = run(box, ini, "lexicon", "update", "fk")
+        ok(rc == 1 and "exit 3" in err and "put back" in err and git(fk, "rev-parse", "HEAD") == head
+           and git(fk, "status", "--porcelain") == clean
+           and git(fk / "external" / "cli-lexicon", "rev-parse", "HEAD") == first,
+           "it fails: nothing committed, the clone as it was (uv.lock, the pin, the submodule)")
+        ini.write_text(ini.read_text().replace("lexicon_after = sh -c 'echo half >> uv.lock; exit 3'",
+                                               "lexicon_after = no-such-tool-gb lock"))
+        (lw / "NEWER").write_text("y\n")                                  # a third commit: both behind it
+        git(lw, "add", "NEWER")
+        git(lw, "commit", "-qm", "newer still")
+        git(lw, "push", "-q", "origin", "main")
+        mu_before = git(bares["mufasa"], "rev-parse", "main")
+        txt = ini.read_text()
+        mu = txt[txt.index("[mufasa]"):]
+        ini.write_text(txt.replace(mu, "").replace("[fk]", mu.rstrip("\n") + "\n[fk]", 1))   # mufasa before fk
+        rc, _, err = run(box, ini, "lexicon", "update")
+        ok(rc == 2 and "no-such-tool-gb" in err and "nothing changed" in err and git(fk, "rev-parse", "HEAD") == head
+           and git(bares["mufasa"], "rev-parse", "main") == mu_before,
+           "not on PATH: refused before any project, also those before it, is changed")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
