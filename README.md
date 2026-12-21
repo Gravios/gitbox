@@ -105,6 +105,16 @@ clone that is not ready.
 The patches, mboxes and bundles in `gitbox/`, and `applied/`, are not part of this repository
 (`.gitignore`).
 
+## What gb trusts
+
+- **The files in the box.** `gb apply` applies them and pushes at once, so a file you have not read is
+  on GitHub a moment later. `gb info FILE` lists its commits; `gb apply -n` shows the plan. A patch or
+  a bundle cannot run anything by itself, but what it changes runs later: code, `.gitmodules` (whose
+  cli-lexicon `gb lexicon update` runs), or this repository's `projects.ini`.
+- **projects.ini.** A project's `check` and `lexicon_after` are shell commands (`sh` on Linux and
+  macOS, `cmd` on Windows): read a patch that changes them as you would read a script.
+- **The clones.** `git am` runs a clone's own hooks (`.git/hooks`), as it does without gb.
+
 ## Platforms
 
 Linux, macOS and Windows, with Python 3.9 to 3.13 and git on the PATH (Git for Windows on
