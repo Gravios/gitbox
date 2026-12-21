@@ -1,0 +1,6 @@
+# cli-lexicon.toml -- gb's place in the shared command-line lexicon (github.com/Gravios/cli-lexicon,
+# LEXICON.md): the vocabulary gb shares with fk, ndm, fdlc, mufasa and ns3sb.
+# tests/test_cli.py runs `cli-lexicon check` on gb's parser with this file.
+tool = "gb"
+context = "none"             # no project or session: the gitbox folder ($GITBOX_HOME) and projects.ini
+lexicon = 1

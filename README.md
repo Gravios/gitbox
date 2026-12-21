@@ -21,8 +21,10 @@ gitbox sits in the folder that holds the projects' clones:
 
 ```bash
 cd ~/code
-git clone https://github.com/Gravios/gitbox.git
+git clone --recurse-submodules https://github.com/Gravios/gitbox.git
 pip install -e gitbox       # the gb command; editable, so gb finds this folder and follows its updates
+gb install completion       # tab completion (bash, zsh or PowerShell)
+gb doctor                   # Python, git, cli-lexicon, each project's clone, tab completion
 ```
 
 `gb` works on the folder it was installed from; `GITBOX_HOME=<folder>` points it at another one.
@@ -30,7 +32,10 @@ Without installing, `python3 -m gitbox` in the folder runs it too.
 
 If a clone's folder has another name, set its `dir` in [projects.ini](projects.ini); if the clones
 are elsewhere, set `root` there (or pass `--root`). Each clone pushes to its `origin`. Python 3.9
-or newer; gitbox has no dependencies.
+or newer; its one dependency is cli-lexicon (the command-line vocabulary gb shares with fk, ndm, fdlc,
+mufasa and ns3sb), installed at the commit of its submodule `external/cli-lexicon`, like the other
+projects; in a clone you already have, `git pull` and `git submodule update --init
+external/cli-lexicon`.
 
 ## Use
 
@@ -66,6 +71,8 @@ run `gb apply` again.
 | `gb info FILE` | what a file holds (its commits) and whether it is on its project's branch already |
 | `gb next [PROJECT]` | the next id of a project, for naming a new file |
 | `gb push [PROJECT]` | push clones left ahead of their remote |
+| `gb doctor [--json]` | whether gb can work here: Python, git, cli-lexicon, the gitbox folder, each project's clone |
+| `gb completion SHELL`, `gb install completion [--shell S] [-n]` | tab completion |
 | `gb help [verb]`, `gb version` | |
 
 ### cli-lexicon in every project
@@ -101,8 +108,12 @@ The patches, mboxes and bundles in `gitbox/`, and `applied/`, are not part of th
 ## Test
 
 ```bash
-python3 tests/test_gitbox.py
+python3 tests/run_all.py
 ```
 
-It builds throwaway remotes and clones, and runs list, apply (-n, --no-push, a conflict, a check
-that fails), push and the naming rules against them.
+- `test_gitbox.py`: throwaway remotes and clones; list, info, next, apply (-n, --no-push, a conflict, a
+  check that fails), push and the naming rules.
+- `test_lexicon.py`: gb lexicon status, add, update (--to, -n, an edit of yours) on a throwaway remote of
+  the real cli-lexicon (`../cli-lexicon` or the submodule).
+- `test_cli.py`: gb keeps the lexicon (`cli-lexicon check`), the pin is the submodule's commit, tab
+  completion, install completion -n, doctor --json.

@@ -4,11 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gitbox"
-version = "0.4.0"
+version = "0.5.0"
 description = "The box of patches, mboxes and bundles for Gravio's projects, and gb, which applies and pushes them"
 readme = "README.md"
 requires-python = ">=3.9"
-dependencies = []
+dependencies = [
+    # the shared command-line lexicon (tab completion, gb doctor's report); the same commit as the
+    # submodule external/cli-lexicon (gb lexicon update moves both)
+    "cli-lexicon @ git+https://github.com/Gravios/cli-lexicon.git@95b3b072fd4a827b2474d96ba4bc0895ba21ac18",
+]
 
 [project.scripts]
 gb = "gitbox.cli:main"

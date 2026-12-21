@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import subprocess
 import sys
@@ -269,6 +270,95 @@ def cmd_lexicon(a, projects):
     return lx.update(projects, chosen_, a, say)
 
 
+def lexicon_module():
+    """cli-lexicon: the installed one, else the submodule's (external/cli-lexicon, run from the clone)."""
+    try:
+        import cli_lexicon
+    except ImportError:
+        sub = Path(__file__).resolve().parent.parent / "external" / "cli-lexicon" / "src"
+        if not (sub / "cli_lexicon").is_dir():
+            raise Stop("cli-lexicon is not installed (pip install -e gitbox), and external/cli-lexicon is not "
+                       "checked out (git submodule update --init external/cli-lexicon)", 2) from None
+        sys.path.insert(0, str(sub))
+        import cli_lexicon
+    return cli_lexicon
+
+
+def _url_key(url):
+    """github.com/gravios/fiber-kit for https://, ssh and git@ forms (a local path as it is)."""
+    u = url.strip().rstrip("/")
+    u = u[:-4] if u.endswith(".git") else u
+    for prefix in ("https://", "http://", "ssh://git@", "ssh://", "git@"):
+        if u.startswith(prefix):
+            u = u[len(prefix):]
+            break
+    return u.replace(":", "/", 1).lower() if "github.com:" in u else u.lower()
+
+
+def cmd_doctor(a, projects):
+    """The machine (Python, git, cli-lexicon), the gitbox folder, each project's clone, tab completion;
+    exit 1 when gb cannot work (no git, no projects.ini, a folder it cannot write)."""
+    lexicon_module()
+    import cli_lexicon
+    from cli_lexicon import completion as lc
+    from cli_lexicon.report import Report
+    head = f"gitbox {__version__} ({a.box})"
+    r = Report(as_json=a.json)
+    if not a.json:
+        say(head)
+    r("ok" if sys.version_info >= (3, 9) else "fail", f"python {platform.python_version()}", sys.executable)
+    g = subprocess.run(["git", "--version"], capture_output=True, text=True)
+    r("ok" if g.returncode == 0 else "fail", "git", g.stdout.strip() or "not found")
+    r("ok", f"cli-lexicon {cli_lexicon.__version__}", str(Path(cli_lexicon.__file__).parent))
+    box = Path(a.box)
+    r("ok" if os.access(box, os.W_OK) else "fail", "gitbox folder", f"{box}" + ("" if os.access(box, os.W_OK)
+                                                                          else ": not writable"))
+    good, bad = items(projects, a.box)
+    for p in projects:
+        if not (p.dir / ".git").exists():
+            r("warn", p.key, f"no clone at {p.dir}: clone {p.url or 'it'} there, or set its dir in projects.ini")
+            continue
+        branch = git(p.dir, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
+        remote = git(p.dir, "remote", "get-url", p.remote, check=False).stdout.strip()
+        if p.url and _url_key(remote) != _url_key(p.url):
+            r("warn", p.key, f"{p.remote} is {remote or 'missing'}, projects.ini says {p.url}")
+        elif branch != p.branch:
+            r("warn", p.key, f"{p.dir} is on {branch}, gb applies to {p.branch}")
+        else:
+            waiting = len(good[p.key])
+            r("ok", p.key, f"{p.dir}" + (f", {waiting} file(s) waiting" if waiting else ""))
+    for f, why in bad:
+        r("warn", f.name, f"not applied: {why} (NAMING.md)")
+    found = [lc.targets("gb", sh) for sh in lc.SHELLS if lc.targets("gb", sh).is_file()]
+    if not found:
+        r("warn", "tab completion", "not installed: gb install completion")
+    for path in found:
+        st = lc.stamp(path)
+        made = st[1] if st else None
+        r("ok" if made == __version__ else "warn", "tab completion",
+          str(path) + ("" if made == __version__ else f" was made by gitbox {made or '?'}: gb install completion"))
+    return r.finish(head)
+
+
+def cmd_completion(a, projects):
+    lexicon_module()
+    from .completion import script
+    sys.stdout.write(script(build_parser(), projects, a.box, a.shell))
+    return 0
+
+
+def cmd_install(a, projects):
+    lexicon_module()
+    from .completion import install
+    try:
+        lines = install(build_parser(), projects, a.box, a.install_shell, dry_run=a.dry_run)
+    except (ValueError, OSError) as e:
+        raise Stop(str(e), 2) from None
+    for line in lines:
+        say(line)
+    return 0
+
+
 def cmd_version(a, projects):
     v = {"tool": "gb", "package": "gitbox", "version": __version__, "python": platform.python_version(),
          "home": a.box, "package_dir": str(Path(__file__).resolve().parent)}
@@ -321,15 +411,32 @@ def build_parser():
         p.add_argument("--to", metavar="COMMIT", help="this commit of cli-lexicon instead of its newest")
         p.add_argument("-n", "--dry-run", action="store_true", help="say what would happen, change nothing")
         p.add_argument("--no-push", action="store_true", help="commit, but leave the pushing to `gb push`")
+    p = sub.add_parser("doctor", help="Python, git, cli-lexicon, the gitbox folder, each project's clone, "
+                                      "tab completion (exit 1 when gb cannot work)")
+    p.add_argument("--json", action="store_true", help="the checks as JSON on stdout")
+    p = sub.add_parser("completion", help="tab completion for bash, zsh or PowerShell: print the script "
+                                          "(gb install completion sets it up)")
+    p.add_argument("shell", choices=("bash", "zsh", "powershell"), help="the shell")
+    p = sub.add_parser("install", help="install completion: tab completion for your shell")
+    p.add_argument("what", choices=("completion",), help="what to install")
+    p.add_argument("--shell", dest="install_shell", choices=("bash", "zsh", "powershell"), default=None,
+                   help="the shell to set up (default: your login shell, from $SHELL; PowerShell on Windows)")
+    p.add_argument("-n", "--dry-run", action="store_true", help="say what would be written, write nothing")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
     p = sub.add_parser("version", help="the version, the gitbox folder, Python's")
     p.add_argument("--json", action="store_true", help="as JSON on stdout")
-    return ap, sub
+    return ap
+
+
+def _verbs(ap):
+    """The parser's sub-parsers (argparse keeps no public list of them)."""
+    return next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
 
 
 def main(argv=None):
-    ap, sub = build_parser()
+    ap = build_parser()
+    sub = _verbs(ap)
     a = ap.parse_args(argv)
     if a.version:
         a.cmd, a.json = "version", False
@@ -344,7 +451,8 @@ def main(argv=None):
         a.box = str(Path(a.box).resolve()) if a.box else str(home())
         projects = load_projects(a.projects, a.root)
         return {"list": cmd_list, "info": cmd_info, "next": cmd_next, "status": cmd_status, "apply": cmd_apply,
-                "push": cmd_push, "lexicon": cmd_lexicon, "version": cmd_version}[a.cmd](a, projects)
+                "push": cmd_push, "lexicon": cmd_lexicon, "doctor": cmd_doctor, "completion": cmd_completion,
+                "install": cmd_install, "version": cmd_version}[a.cmd](a, projects)
     except Stop as e:
         print(f"gb: {e}", file=sys.stderr)
         return e.status
