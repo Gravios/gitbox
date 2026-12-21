@@ -365,6 +365,35 @@ url = {remotes / 'mufasa.git'}
         rg("register", "--forget", "fk")
         shutil.move(str(root / "fk renamed"), str(root / "fiber-kit"))
 
+        # the forms a remote is written in, linked folders, a submodule's checkout, a folder that is a repository
+        ok(len({url_key(u) for u in ("https://graboski:tok@github.com/Gravios/fiber-kit.git",
+                                     "github-lab:Gravios/fiber-kit", "ssh://git@github.com:22/Gravios/fiber-kit.git",
+                                     "https://github.com/Gravios/fiber-kit")}) == 1,
+           "a user name or token, an ssh host alias, a port: the same repository")
+        side = tmp / "elsewhere"
+        side.mkdir()
+        shutil.move(str(root / "mufasa"), str(side / "muf"))
+        os.symlink(side / "muf", root / "mufasa-link")                       # the clone reached through a link
+        git(side / "muf", "remote", "set-url", "origin", "https://graboski:tok@github.com/Gravios/mufasa.git")
+        reg_ini.write_text(reg_text.replace(f"url = {remotes / 'mufasa.git'}", "url = https://github.com/Gravios/mufasa.git"))
+        sub = root / "cli-lexicon" / "external" / "sub"                       # made a submodule's checkout
+        shutil.rmtree(sub / ".git")
+        (sub / ".git").write_text("gitdir: ../../.git/modules/external/sub\n")
+        rc, out, _ = rg("register", "-n", "-v")
+        ok("mufasa-link" in out.split("would record")[0] or str(side / "muf") in out, "a clone through a linked folder is seen")
+        ok(any(ln.split()[:2] == ["+", "mufasa"] for ln in out.splitlines()), f"and matched though its address has a token: {out}")
+        ok(str(sub) not in out, "a submodule's checkout is not a clone of its own")
+        ok("github.com/Gravios/mufasa" in out and "origin" in out, "-v: every clone seen, with its remotes")
+        subprocess.run(["git", "init", "-q", str(root)], check=True)                # the clones' folder a repository
+        rc, out, _ = rg("register", "-n")
+        ok(any(ln.split()[:2] in (["+", "cli-lexicon"], ["=", "cli-lexicon"]) for ln in out.splitlines()),
+           "a clones' folder that is itself a repository is still looked into")
+        shutil.rmtree(root / ".git")
+        os.remove(root / "mufasa-link")
+        shutil.move(str(side / "muf"), str(root / "mufasa"))
+        git(root / "mufasa", "remote", "set-url", "origin", str(remotes / "mufasa.git"))
+        reg_ini.write_text(reg_text)
+
         print("help, version, usage errors")
         ok(run(box, ini, "version")[1].startswith(f"gitbox {__version__}"), "version")
         ok(run(box, ini, "help", "nope")[0] == 2, "help on an unknown verb: exit 2")

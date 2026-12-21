@@ -48,19 +48,23 @@ the clone it was installed from (`GITBOX_HOME=<clone>` points it at another); wi
 
 A clone's folder need not have the project's name, nor sit where [projects.ini](projects.ini) says
 (`root` + `dir`). gb knows a project's clone by its remote: the clone whose remote (any of them) is
-the project's `url`, in its https, ssh or `git@` form.
+the project's `url`. Remotes are compared by owner/repo (`gravios/fiber-kit`), so every way of writing
+the address matches: https, ssh, `git@`, a port, a user name or token in it, an ssh host alias
+(`github-lab:Gravios/fiber-kit`), a `url.<base>.insteadOf` rewrite.
 
 ```bash
 gb register                  # look under the clones' folder (projects.ini's root), two levels down
 gb register ~/src ~/work     # look there instead
 gb register ~/src/my-fk      # this clone, when there are several of a project
 gb register -n               # what would be recorded
+gb register -n -v            # and every clone seen, with its remotes (when one is not found)
 gb register --forget fk      # projects.ini's dir again
 ```
 
 It records each project's clone (and its remote, if not `origin`) in your own config,
-`~/.config/gitbox/config.ini`, not in projects.ini. It does not look inside a clone (a submodule is
-not a project of its own). A project with several clones: projects.ini's dir, or the one recorded
+`~/.config/gitbox/config.ini`, not in projects.ini. It follows linked folders, does not look inside a
+clone below the folders given, and skips a submodule's checkout (not a project of its own). A clone git
+refuses to read (another user's: "dubious ownership") is reported with the fix. A project with several clones: projects.ini's dir, or the one recorded
 before, if it is among them; else gb names them and records none (exit 1) until you name one. When a
 project's clone is not where gb expects and nothing is recorded, every gb command looks for it once
 by itself, records it if there is exactly one, and says so on stderr. A record applies only to a

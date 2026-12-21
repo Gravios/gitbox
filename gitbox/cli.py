@@ -63,6 +63,7 @@ from .core import (
     next_id,
     parse,
     push,
+    read_clones,
     record,
     registered,
     root_dir,
@@ -421,7 +422,18 @@ def cmd_register(a, projects):
         if not f.is_dir():
             raise Stop(f"no folder {f}", 2)
     named = {f for f in folders if (f / ".git").exists()}          # a clone given by its own path
-    found = match_clones(projects, clones(folders, a.depth))
+    seen = read_clones(clones(folders, a.depth))
+    found = match_clones(projects, seen)
+    if a.verbose:
+        say(f"looked in {', '.join(map(str, folders))}, {a.depth} level(s) down: {len(seen)} clone(s)")
+        for d, rem, why in seen:
+            say(f"  {d}")
+            for name, urls in rem.items():
+                say(f"      {name}  {'  '.join(dict.fromkeys(urls))}")
+            if why:
+                say(f"      git: {why}")
+            elif not rem:
+                say("      (no remote)")
     before = registered()
     new, rows, bad = {}, [], 0
     for p in projects:
@@ -455,6 +467,13 @@ def cmd_register(a, projects):
     changed = sum(1 for _, m, _ in rows if m == "+")
     say(f"{'would record' if a.dry_run else 'recorded'} {len(new)} clone(s), {changed} new or moved, in {path}"
         + ("" if not no_url else f"; no url in projects.ini: {', '.join(no_url)}"))
+    refused = [(d, why) for d, _, why in seen if why]
+    if refused:
+        say(f"git could not read {len(refused)} clone(s), e.g. {refused[0][0]}: {refused[0][1]}")
+        if any("dubious ownership" in w or "safe.directory" in w for _, w in refused):
+            say("  they belong to another user: git config --global --add safe.directory <clone> (or '*')")
+    if not new and seen and not a.verbose:
+        say(f"{len(seen)} clone(s) seen, none with a project's url: gb register -n -v shows their remotes")
     return 1 if bad else 0
 
 
@@ -554,6 +573,7 @@ def build_parser():
     p.add_argument("--forget", nargs="+", metavar="PROJECT", default=None,
                    help="drop these projects' records: projects.ini's dir again")
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would be recorded, record nothing")
+    p.add_argument("-v", "--verbose", action="store_true", help="every clone seen, with its remotes")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
     p = sub.add_parser("version", help="the version, the box (and where it came from), Python's")

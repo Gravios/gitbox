@@ -291,62 +291,100 @@ def _write_user(cp, path):
 
 # ── where the clones are: gb register ─────────────────────────────────────────
 def url_key(url):
-    """github.com/gravios/fiber-kit for the https://, ssh:// and git@ forms of one repository (a local
-    path as it is, without .git)."""
+    """owner/repo of a remote address, lower case: gravios/fiber-kit for https://github.com/Gravios/
+    fiber-kit.git, git@github.com:Gravios/fiber-kit, ssh://git@github.com:22/Gravios/fiber-kit, an
+    address with a user name or token in it (https://graboski@github.com/...), or an ssh host alias
+    (github-lab:Gravios/fiber-kit); a local path: its last two folders."""
     u = url.strip().rstrip("/")
     u = u[:-4] if u.endswith(".git") else u
-    for prefix in ("https://", "http://", "ssh://git@", "ssh://", "git@"):
-        if u.startswith(prefix):
-            u = u[len(prefix):]
-            break
-    host = u.split("/", 1)[0]
-    if ":" in host and "." in host.split(":", 1)[0]:
-        u = u.replace(":", "/", 1)                    # git@github.com:Gravios/x -> github.com/Gravios/x
-    return u.lower()
+    if "://" in u:
+        u = u.split("://", 1)[1]
+        u = u.split("/", 1)[1] if "/" in u else ""               # host[:port] (and user@) go
+    elif ":" in u.split("/", 1)[0] and not (len(u) > 1 and u[1] == ":"):   # scp form host:path, not C:\
+        u = u.split(":", 1)[1]
+    parts = [x for x in u.replace("\\", "/").split("/") if x]
+    return "/".join(parts[-2:]).lower()
 
 
 def remotes(d):
-    """{remote name: url} of the clone at d."""
+    """({remote name: [its addresses]}, git's complaint or "") of the clone at d: the address as
+    written and as git uses it (url.<base>.insteadOf applied)."""
     r = git(d, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
+    if r.returncode not in (0, 1):                    # 1: no remote at all
+        return {}, (r.stderr.strip().splitlines() or ["git failed"])[0]
     out = {}
     for line in r.stdout.splitlines():
         k, _, v = line.partition(" ")
-        out[k[len("remote."):-len(".url")]] = v.strip()
-    return out
+        out.setdefault(k[len("remote."):-len(".url")], []).append(v.strip())
+    for name in out:
+        g = git(d, "remote", "get-url", "--all", name, check=False)
+        out[name] += [x.strip() for x in g.stdout.splitlines() if x.strip() and x.strip() not in out[name]]
+    return out, ""
+
+
+def _submodule(d):
+    """A submodule's checkout: its .git is a file pointing into another repository's .git/modules."""
+    g = d / ".git"
+    if not g.is_file():
+        return False
+    try:
+        return "/modules/" in g.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+    except OSError:
+        return False
 
 
 def clones(folders, depth=2):
-    """The git clones in `folders` (a folder that is itself a clone counts) and below them, `depth`
-    levels down; not inside a clone (its submodules are not projects of their own), not into hidden
-    folders or links."""
-    found = []
+    """The git clones in `folders` (one given that is itself a clone counts) and up to `depth` levels
+    below them.  The folders given are always looked into, even when they are a repository themselves
+    (~/software tracked by git); below them gb does not look inside a clone, nor at a submodule's
+    checkout (not a project of its own), nor into hidden folders.  Linked folders are followed, each
+    once."""
+    found, seen = [], set()
 
-    def walk(d, left):
-        if (d / ".git").exists():
-            found.append(d.resolve())
+    def walk(d, left, top):
+        try:
+            real = d.resolve()
+        except OSError:
             return
+        if real in seen:
+            return
+        seen.add(real)
+        if (d / ".git").exists() and not _submodule(d):
+            found.append(real)
+            if not top:
+                return
         if left <= 0:
             return
         try:
-            subs = sorted(x for x in d.iterdir() if x.is_dir() and not x.is_symlink() and not x.name.startswith("."))
+            subs = sorted(x for x in d.iterdir() if x.is_dir() and not x.name.startswith("."))
         except OSError:
             return
         for x in subs:
-            walk(x, left - 1)
+            walk(x, left - 1, False)
     for f in folders:
-        walk(Path(f).expanduser(), depth)
-    return list(dict.fromkeys(found))
+        walk(Path(f).expanduser(), depth, True)
+    return found
+
+
+def read_clones(found):
+    """[(clone, {remote: [addresses]}, git's complaint)] of the clones found."""
+    return [(d, *remotes(d)) for d in found]
 
 
 def match_clones(projects, found):
-    """{project key: [(clone, remote name)]}: the clones whose remote is the project's url."""
-    want = {url_key(p.url): p for p in projects if p.url}
+    """{project key: [(clone, remote name)]}: the clones one of whose remotes is the project's url
+    (same owner/repo).  `found`: clones, or read_clones' list."""
+    want = {}
+    for p in projects:
+        if p.url:
+            want.setdefault(url_key(p.url), []).append(p)
     out = {p.key: [] for p in projects}
-    for d in found:
-        for name, url in remotes(d).items():
-            p = want.get(url_key(url))
-            if p and all(c != d for c, _ in out[p.key]):
-                out[p.key].append((d, name))
+    rows = found if found and isinstance(found[0], tuple) else read_clones(found)
+    for d, rem, _ in rows:
+        for name, urls in rem.items():
+            for p in {id(q): q for u in urls for q in want.get(url_key(u), [])}.values():
+                if all(c != d for c, _ in out[p.key]):
+                    out[p.key].append((d, name))
     return out
 
 
