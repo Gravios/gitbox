@@ -6,7 +6,8 @@ neurosuite-3, FreeDLC, mufasa, ns3-sort-bench and gitbox itself, named one way
 
 ## Set up
 
-gitbox sits in the folder that holds the projects' clones:
+gitbox's clone (`gb/`) sits in the folder that holds the projects' clones, and the patches go in
+a folder of their own, the box (`gitbox/`), so the repository and the patches stay apart:
 
 ```
 ~/code/                      (any name)
@@ -16,19 +17,32 @@ gitbox sits in the folder that holds the projects' clones:
 ├── FreeDLC/
 ├── mufasa/
 ├── ns3-sort-bench/
-└── gitbox/                  this repository; the patches are put here
+├── gb/                      this repository (Gravios/gitbox)
+└── gitbox/                  the box: the patches, mboxes and bundles are put here
 ```
 
 ```bash
 cd ~/code
-git clone --recurse-submodules https://github.com/Gravios/gitbox.git
-pip install -e gitbox       # the gb command; editable, so gb finds this folder and follows its updates
+git clone --recurse-submodules https://github.com/Gravios/gitbox.git gb
+mkdir gitbox
+pip install -e gb           # the gb command; editable, so gb finds its clone and follows its updates
 gb install completion       # tab completion (bash, zsh or PowerShell)
-gb doctor                   # Python, git, cli-lexicon, each project's clone, tab completion
+gb doctor                   # Python, git, cli-lexicon, the box, each project's clone, tab completion
 ```
 
-`gb` works on the folder it was installed from; `GITBOX_HOME=<folder>` points it at another one.
-Without installing, `python3 -m gitbox` in the folder runs it too.
+The box is projects.ini's `box` (`../gitbox`, beside the clones) unless you choose another:
+
+```bash
+gb set box ~/somedir        # this folder from now on (made if missing); saved in your own config,
+                            #   ~/.config/gitbox/config.ini (%APPDATA%\gitbox on Windows), not in the repo
+gb set box                  # which folder it is, and where that came from
+gb set box --reset          # back to projects.ini's
+```
+
+`$GITBOX_BOX` and `gb --box DIR ...` override the setting for one shell or one command. After `gb set
+box`, run `gb install completion` again so tab completion lists the new box's files. `gb` works with
+the clone it was installed from (`GITBOX_HOME=<clone>` points it at another); without installing,
+`python3 -m gitbox` in the clone runs it too.
 
 If a clone's folder has another name, set its `dir` in [projects.ini](projects.ini); if the clones
 are elsewhere, set `root` there (or pass `--root`). Each clone pushes to its `origin`. Python 3.9
@@ -39,7 +53,7 @@ external/cli-lexicon`.
 
 ## Use
 
-Put the files in `gitbox/`, then:
+Put the files in the box (`gitbox/`), then:
 
 ```bash
 gb list          # what is here, in the order it would be applied; names that do not follow NAMING.md
@@ -60,7 +74,7 @@ pin its commits), and within a project the files in the order of their id. For e
 5. the branch is pushed and the files go to `applied/<date>/`.
 
 At the first file that does not apply, `git am --abort` puts the clone back and gitbox stops: the
-projects after it may depend on it. The file stays in `gitbox/`; fix it, or apply it by hand, and
+projects after it may depend on it. The file stays in the box; fix it, or apply it by hand, and
 run `gb apply` again.
 
 | | |
@@ -71,7 +85,8 @@ run `gb apply` again.
 | `gb info FILE` | what a file holds (its commits) and whether it is on its project's branch already |
 | `gb next [PROJECT]` | the next id of a project, for naming a new file |
 | `gb push [PROJECT]` | push clones left ahead of their remote |
-| `gb doctor [--json]` | whether gb can work here: Python, git, cli-lexicon, the gitbox folder, each project's clone |
+| `gb set box [DIR] [--reset] [-n]` | the folder the patches are put in (no DIR: which it is and why) |
+| `gb doctor [--json]` | whether gb can work here: Python, git, cli-lexicon, the box, each project's clone |
 | `gb completion SHELL`, `gb install completion [--shell S] [-n]` | tab completion |
 | `gb help [verb]`, `gb version` | |
 
@@ -102,8 +117,8 @@ else there).
 Exit status: 0 done; 1 a file did not apply, a check failed or a push failed; 2 a usage error or a
 clone that is not ready.
 
-The patches, mboxes and bundles in `gitbox/`, and `applied/`, are not part of this repository
-(`.gitignore`).
+The box is not part of this repository: its patches, mboxes and bundles, and `applied/`, stay out
+of it (and `.gitignore` keeps them out if the box is ever the clone itself).
 
 ## What gb trusts
 

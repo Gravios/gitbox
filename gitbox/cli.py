@@ -1,4 +1,8 @@
-"""gb (gitbox): apply the patches, mboxes and bundles in this folder to their projects, and push them.
+"""gb (gitbox): apply the patches, mboxes and bundles in the box to their projects, and push them.
+
+The box is the folder holding them: `gb set box DIR` chooses it (saved in your own config, not in
+the repository); else projects.ini's [settings] box (../gitbox, beside the clones).  $GITBOX_BOX and
+--box override both.
 
 The files are named by NAMING.md (<project>-<id>[-<last id>]-<what>.<kind>); projects.ini says
 where each project's clone is and the order they are applied in.  For each project, in that order:
@@ -22,6 +26,7 @@ stays here.
     gb apply [-n] [--no-push] [PROJECT ...]
                                 apply (and push); -n: say what would happen, change nothing
     gb push [PROJECT ...]   push projects left ahead of their remote (after apply --no-push)
+    gb set box [DIR]        the folder the patches are put in (no DIR: which it is, and why)
     gb help [verb]  |  gb version  |  -V
 
 Exit status: 0 done, 1 a file did not apply or a push failed (gitbox stopped there), 2 a usage
@@ -45,17 +50,19 @@ from .core import (
     applied,
     apply_one,
     archive,
+    box_dir,
     branch_patch_ids,
     bundle_commits,
     git,
-    home,
     items,
     load_projects,
     mail_commits,
     next_id,
     parse,
     push,
+    set_box,
     state,
+    user_config,
 )
 
 
@@ -315,9 +322,13 @@ def cmd_doctor(a, projects):
     r("ok" if g.returncode == 0 else "fail", "git", g.stdout.strip() or "not found")
     r("ok", f"cli-lexicon {cli_lexicon.__version__}", str(Path(cli_lexicon.__file__).parent))
     box = Path(a.box)
-    r("ok" if os.access(box, os.W_OK) else "fail", "gitbox folder", f"{box}" + ("" if os.access(box, os.W_OK)
-                                                                          else ": not writable"))
-    good, bad = items(projects, a.box)
+    if not box.is_dir():
+        r("fail", "box", f"no folder {box} for the patches (from {a.box_from}): mkdir it, or gb set box DIR")
+        good, bad = {p.key: [] for p in projects}, []
+    else:
+        r("ok" if os.access(box, os.W_OK) else "fail", "box", f"{box} (from {a.box_from})"
+          + ("" if os.access(box, os.W_OK) else ": not writable"))
+        good, bad = items(projects, a.box)
     for p in projects:
         if not (p.dir / ".git").exists():
             r("warn", p.key, f"no clone at {p.dir}: clone {p.url or 'it'} there, or set its dir in projects.ini")
@@ -365,10 +376,39 @@ def cmd_install(a, projects):
 
 def cmd_version(a, projects):
     v = {"tool": "gb", "package": "gitbox", "version": __version__, "python": platform.python_version(),
-         "home": a.box, "package_dir": str(Path(__file__).resolve().parent)}
+         "box": a.box, "box_from": a.box_from, "package_dir": str(Path(__file__).resolve().parent)}
     if a.json:
         return as_json(v)
-    say(f"gitbox {__version__} ({v['package_dir']})\n  box     {a.box}\n  python  {v['python']}")
+    say(f"gitbox {__version__} ({v['package_dir']})\n  box     {a.box}  (from {a.box_from})\n"
+        f"  python  {v['python']}")
+    return 0
+
+
+def cmd_set(a, projects):
+    """gb set box [DIR] [--reset] [-n]: the folder the patches are put in, saved in your own config."""
+    cfg = user_config()
+    if a.reset:
+        set_box(None, cfg, dry_run=a.dry_run)
+        now, came = box_dir(a.projects, None)
+        say(f"{'would remove' if a.dry_run else 'removed'} gb set box from {cfg}; the box: {now} (from {came})")
+        return 0
+    if not a.dir:
+        say(f"{a.box}  (from {a.box_from})")
+        return 0
+    folder = Path(a.dir).expanduser().resolve()
+    if folder.exists() and not folder.is_dir():
+        raise Stop(f"{folder} is a file, not a folder", 2)
+    if a.dry_run:
+        say(f"would set the box to {folder} in {cfg}" + ("" if folder.is_dir() else ", and make the folder"))
+        return 0
+    made = not folder.is_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    set_box(folder, cfg)
+    say(f"the box: {folder}" + (" (made)" if made else "") + f"; saved in {cfg}")
+    env = os.environ.get("GITBOX_BOX")
+    if env:
+        say(f"note: $GITBOX_BOX ({env}) is set, and wins over this until you unset it")
+    say("tab completion lists the old box's files until you run gb install completion again")
     return 0
 
 
@@ -377,7 +417,7 @@ def build_parser():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-V", "--version", action="store_true", help="the version (= gb version)")
     ap.add_argument("--box", default=None, metavar="DIR",
-                    help="the folder holding the files (default: the gitbox folder, $GITBOX_HOME)")
+                    help="the folder holding the files (default: $GITBOX_BOX, else projects.ini's [settings] box)")
     ap.add_argument("--projects", default=None, metavar="INI", help="the project table (default: projects.ini)")
     ap.add_argument("--root", default=None, metavar="DIR",
                     help="the folder holding the clones (default: projects.ini's [settings] root)")
@@ -385,7 +425,7 @@ def build_parser():
     p = sub.add_parser("list", help="the files here, their project and order; names not following NAMING.md")
     p.add_argument("--json", action="store_true", help="a JSON list on stdout")
     p = sub.add_parser("info", help="one file: its project and id, the commits it holds, whether they are applied")
-    p.add_argument("file", help="a file in the gitbox folder (its name) or anywhere (its path)")
+    p.add_argument("file", help="a file in the box (its name) or anywhere (its path)")
     p.add_argument("--json", action="store_true", help="as JSON on stdout")
     p = sub.add_parser("next", help="the next id of a project (one past the highest seen)")
     p.add_argument("project", nargs="*", help="a project's key (default: all)")
@@ -415,7 +455,7 @@ def build_parser():
         p.add_argument("--to", metavar="COMMIT", help="this commit of cli-lexicon instead of its newest")
         p.add_argument("-n", "--dry-run", action="store_true", help="say what would happen, change nothing")
         p.add_argument("--no-push", action="store_true", help="commit, but leave the pushing to `gb push`")
-    p = sub.add_parser("doctor", help="Python, git, cli-lexicon, the gitbox folder, each project's clone, "
+    p = sub.add_parser("doctor", help="Python, git, cli-lexicon, the box, each project's clone, "
                                       "tab completion (exit 1 when gb cannot work)")
     p.add_argument("--json", action="store_true", help="the checks as JSON on stdout")
     p = sub.add_parser("completion", help="tab completion for bash, zsh or PowerShell: print the script "
@@ -426,9 +466,15 @@ def build_parser():
     p.add_argument("--shell", dest="install_shell", choices=("bash", "zsh", "powershell"), default=None,
                    help="the shell to set up (default: your login shell, from $SHELL; PowerShell on Windows)")
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would be written, write nothing")
+    p = sub.add_parser("set", help="set box [DIR]: the folder the patches are put in, saved in your own config "
+                                   "(no DIR: which it is, and why; --reset: back to projects.ini's)")
+    p.add_argument("what", choices=("box",), help="the setting")
+    p.add_argument("dir", nargs="?", default=None, metavar="DIR", help="the folder (made if missing)")
+    p.add_argument("--reset", action="store_true", help="remove the setting: projects.ini's box again")
+    p.add_argument("-n", "--dry-run", action="store_true", help="say what would be set, change nothing")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
-    p = sub.add_parser("version", help="the version, the gitbox folder, Python's")
+    p = sub.add_parser("version", help="the version, the box (and where it came from), Python's")
     p.add_argument("--json", action="store_true", help="as JSON on stdout")
     return ap
 
@@ -461,11 +507,12 @@ def main(argv=None):
         (sub.choices[topic] if topic else ap).print_help()
         return 0
     try:
-        a.box = str(Path(a.box).resolve()) if a.box else str(home())
+        box, a.box_from = box_dir(a.projects, a.box)
+        a.box = str(box)
         projects = load_projects(a.projects, a.root)
         return {"list": cmd_list, "info": cmd_info, "next": cmd_next, "status": cmd_status, "apply": cmd_apply,
                 "push": cmd_push, "lexicon": cmd_lexicon, "doctor": cmd_doctor, "completion": cmd_completion,
-                "install": cmd_install, "version": cmd_version}[a.cmd](a, projects)
+                "install": cmd_install, "version": cmd_version, "set": cmd_set}[a.cmd](a, projects)
     except Stop as e:
         print(f"gb: {e}", file=sys.stderr)
         return e.status

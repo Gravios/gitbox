@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from email.header import decode_header, make_header
 from pathlib import Path
@@ -98,6 +99,9 @@ def parse(path, projects):
 
 
 def files(box):
+    if not Path(box).is_dir():
+        raise Stop(f"no folder {box} for the patches: make it (mkdir), or choose another with "
+                   "gb set box DIR", 2)
     return sorted(p for p in Path(box).iterdir() if p.is_file() and p.suffix in KINDS)
 
 
@@ -220,16 +224,76 @@ def archive(its, box, today=None):
 
 
 
+def user_config(environ=None, platform=None):
+    """Your own gb settings (`gb set box`), outside every repository: %APPDATA%\\gitbox\\config.ini on
+    Windows, else $XDG_CONFIG_HOME/gitbox/config.ini (~/.config/gitbox/config.ini)."""
+    environ = os.environ if environ is None else environ
+    platform = sys.platform if platform is None else platform
+    if platform.startswith("win"):
+        base = Path(environ["APPDATA"]) if environ.get("APPDATA") else Path.home() / "AppData" / "Roaming"
+    else:
+        base = Path(environ["XDG_CONFIG_HOME"]) if environ.get("XDG_CONFIG_HOME") else Path.home() / ".config"
+    return base / "gitbox" / "config.ini"
+
+
+def _read_user(path):
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(path, encoding="utf-8")
+    return cp
+
+
+def set_box(folder, path=None, dry_run=False):
+    """Write `box = FOLDER` (absolute; None removes it) to your config; returns the config's path."""
+    path = Path(path or user_config())
+    cp = _read_user(path)
+    if not cp.has_section("gb"):
+        cp.add_section("gb")
+    if folder is None:
+        cp.remove_option("gb", "box")
+    else:
+        cp.set("gb", "box", str(folder))
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("# gb's settings for you (gb set box DIR); not part of any repository\n")
+            cp.write(fh)
+        os.replace(tmp, path)
+    return path
+
+
+def box_dir(ini=None, box=None, environ=None, config=None):
+    """(the folder holding the patches, mboxes and bundles -- the box --, where that came from):
+    --box, else $GITBOX_BOX, else `gb set box` (your config), else projects.ini's [settings] box
+    (relative to projects.ini's folder), else the gitbox clone itself."""
+    environ = os.environ if environ is None else environ
+    if box:
+        return Path(box).expanduser().resolve(), "--box"
+    if environ.get("GITBOX_BOX"):
+        return Path(environ["GITBOX_BOX"]).expanduser().resolve(), "$GITBOX_BOX"
+    config = Path(config or user_config(environ))
+    b = _read_user(config).get("gb", "box", fallback="").strip()
+    if b:
+        return Path(b).expanduser().resolve(), f"gb set box ({config})"
+    ini = Path(ini or home() / "projects.ini")
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(ini, encoding="utf-8")
+    b = cp.get("settings", "box", fallback="").strip()
+    if b:
+        return (ini.parent / Path(b).expanduser()).resolve(), f"projects.ini ({ini})"
+    return ini.parent.resolve(), "the gitbox clone"
+
+
 def home():
-    """The gitbox folder (projects.ini, NAMING.md, the files): $GITBOX_HOME, else the folder this
-    package sits in (an editable install, `pip install -e`, or a run from the clone)."""
+    """The gitbox clone (projects.ini, NAMING.md): $GITBOX_HOME, else the folder this package sits in
+    (an editable install, `pip install -e`, or a run from the clone)."""
     env = os.environ.get("GITBOX_HOME")
     if env:
         return Path(env).expanduser().resolve()
     here = Path(__file__).resolve().parent.parent
     if (here / "projects.ini").is_file():
         return here
-    raise Stop("no gitbox folder: set GITBOX_HOME to it, or install gitbox from its clone with pip install -e", 2)
+    raise Stop("no gitbox clone: install gitbox from its clone with pip install -e, or set GITBOX_HOME to it", 2)
 
 
 def push(p: Project, say=print):

@@ -247,6 +247,50 @@ id = 122[a-z]{{2}}
 
         ok(run(box, ini, "next", "fk")[1].split()[:2] == ["fk", "0007"], "next counts the applied files too")
 
+        print("the box: gb set box, $GITBOX_BOX, --box, projects.ini")
+        cfgdir = tmp / "config"
+        os.environ["XDG_CONFIG_HOME"] = str(cfgdir)          # not the real ~/.config
+        os.environ.pop("GITBOX_BOX", None)
+
+        def gb(*argv):
+            o, e = io.StringIO(), io.StringIO()
+            with redirect_stdout(o), redirect_stderr(e):
+                rc = gb_main(["--projects", str(ini), *argv])
+            return rc, o.getvalue(), e.getvalue()
+
+        rc, out, _ = gb("set", "box")
+        ok(rc == 0 and out.startswith(str(box)) and "the gitbox clone" in out,
+           f"no setting anywhere: the gitbox clone, and it says so ({out.strip()})")
+        ini.write_text(ini.read_text().replace("[settings]\n", "[settings]\nbox = ../patches\n", 1))
+        rc, out, err = gb("list")
+        ok(rc == 2 and "no folder" in err and "gb set box" in err, "projects.ini's box missing: exit 2, says how")
+        mine = tmp / "my patches"
+        rc, out, _ = gb("set", "box", str(mine), "-n")
+        ok(rc == 0 and "would set" in out and not mine.exists() and not cfgdir.exists(), "-n: nothing made or written")
+        rc, out, _ = gb("set", "box", str(mine))
+        ok(rc == 0 and mine.is_dir() and (cfgdir / "gitbox" / "config.ini").is_file() and "(made)" in out,
+           "gb set box DIR: the folder made, the setting in your config")
+        ok(git(root / "fiber-kit", "status", "--porcelain") == "" and "box =" not in ini.read_text().split("[cli-lexicon]")[0].replace("box = ../patches", ""),
+           "no repository changed")
+        shutil.copy(next((box / "applied").rglob("fk-0001-add-a.patch")), mine / "fk-0009-x.patch")
+        rc, out, _ = gb("list")
+        ok(rc == 0 and "fk-0009-x.patch" in out and "fk-0002" not in out, "gb list reads the box set")
+        rc, out, _ = gb("version")
+        ok(str(mine) in out and "gb set box" in out, "gb version names the box and where it came from")
+        os.environ["GITBOX_BOX"] = str(box)
+        ok(gb("set", "box")[1].startswith(str(box)) and "$GITBOX_BOX" in gb("set", "box")[1], "$GITBOX_BOX wins over it")
+        del os.environ["GITBOX_BOX"]
+        ok(gb("--box", str(box), "set", "box")[1].startswith(str(box)), "--box wins over both")
+        rc, out, _ = gb("set", "box", "--reset")
+        ok(rc == 0 and "projects.ini" in out and str(root / "patches") in out, "--reset: projects.ini's box again")
+        (tmp / "afile").write_text("x")
+        ok(gb("set", "box", str(tmp / "afile"))[0] == 2, "a file, not a folder: exit 2")
+        from gitbox.core import user_config
+        ok(user_config({"APPDATA": "C:/Users/j/AppData/Roaming"}, "win32") == Path("C:/Users/j/AppData/Roaming/gitbox/config.ini")
+           and user_config({"XDG_CONFIG_HOME": "/x"}, "darwin") == Path("/x/gitbox/config.ini"),
+           "the config: %APPDATA% on Windows, $XDG_CONFIG_HOME elsewhere")
+        ini.write_text(ini.read_text().replace("box = ../patches\n", "", 1))
+
         print("help, version, usage errors")
         ok(run(box, ini, "version")[1].startswith(f"gitbox {__version__}"), "version")
         ok(run(box, ini, "help", "nope")[0] == 2, "help on an unknown verb: exit 2")

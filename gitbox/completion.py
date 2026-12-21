@@ -3,8 +3,8 @@ puts it where the shell finds it.  The engine is cli-lexicon's (shared with fk, 
 ns3sb): the script is made from gb's parser, so it knows every verb and option of the gitbox that made it.
 
 What a value completes to: a project (apply, push, status, next, lexicon ...) the keys of projects.ini;
-`gb info` the patches, mboxes and bundles in the gitbox folder (and files here); --box and --root folders.
-The project keys and the gitbox folder are kept in the script; completing runs no Python in bash and zsh.
+`gb info` the patches, mboxes and bundles in the box (and files here); --box and --root folders.
+The project keys and the box are kept in the script; completing runs no Python in bash and zsh.
 PowerShell's script runs `values` below in the Python that made it, this file loaded alone.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ import glob
 import os
 
 PROJECTS, BOXFILES, DIRS, FILES, NOTHING = "projects", "boxfiles", "dirs", "files", ""
-_KINDS = {"project": PROJECTS, "file": BOXFILES, "box": DIRS, "root": DIRS, "projects": FILES}
+_KINDS = {"project": PROJECTS, "file": BOXFILES, "box": DIRS, "root": DIRS, "projects": FILES, "dir": DIRS}
 
 
 def _kind_of(prog, dest, help_text, metavar, positional):
@@ -64,7 +64,7 @@ def values(kind, cur, words, cword, variables=None):
 _BASH = r'''
 _gb_kind_projects() { COMPREPLY+=( $(compgen -W "$_gb_projects" -- "$1") ); }
 
-_gb_kind_boxfiles() {  # the patches, mboxes and bundles in the gitbox folder, and files here
+_gb_kind_boxfiles() {  # the patches, mboxes and bundles in the box, and files here
   local f names=""
   for f in "$_gb_box"/*.patch "$_gb_box"/*.mbox "$_gb_box"/*.bundle; do
     [[ -e $f ]] && names+=" ${f##*/}"
@@ -76,7 +76,7 @@ _gb_kind_boxfiles() {  # the patches, mboxes and bundles in the gitbox folder, a
 _ZSH = r'''
 _gb_zkind_projects() { compadd -- ${=_gb_projects} }
 
-_gb_zkind_boxfiles() {  # the patches, mboxes and bundles in the gitbox folder, and files here
+_gb_zkind_boxfiles() {  # the patches, mboxes and bundles in the box, and files here
   local -a names
   names=( $_gb_box/*.(patch|mbox|bundle)(N:t) )
   compadd -a names
