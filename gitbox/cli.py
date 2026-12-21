@@ -30,21 +30,28 @@ error or a project that is not ready.  Python 3.9+, the standard library only.
 from __future__ import annotations
 
 import argparse
+import json
+import platform
 import subprocess
 import sys
 from pathlib import Path
 
 from . import __version__
 from .core import (
+    Item,
     Stop,
     applied,
     apply_one,
     archive,
     branch_patch_ids,
+    bundle_commits,
     git,
     home,
     items,
     load_projects,
+    mail_commits,
+    next_id,
+    parse,
     push,
     state,
 )
@@ -66,8 +73,22 @@ def chosen(projects, names):
     return [p for p in projects if p.key in want]
 
 
+def as_json(obj):
+    print(json.dumps(obj, indent=1))
+    return 0
+
+
+def describe(it: Item, order=None):
+    return {"file": str(it.path), "applies": True, "order": order, "project": it.project.key,
+            "first": it.first, "last": it.last, "what": it.what, "kind": it.kind[1:],
+            "old_prefix": it.alias or None}
+
+
 def cmd_list(a, projects):
     good, bad = items(projects, a.box)
+    if a.json:
+        rows = [describe(it, i) for i, it in enumerate((it for p in projects for it in good[p.key]), 1)]
+        return as_json(rows + [{"file": str(f), "applies": False, "why": why} for f, why in bad])
     n = 0
     for p in projects:
         for it in good[p.key]:
@@ -84,15 +105,25 @@ def cmd_list(a, projects):
 
 def cmd_status(a, projects):
     good, bad = items(projects, a.box)
+    rows = []
     for p in chosen(projects, a.project):
+        row = {"project": p.key, "dir": str(p.dir), "branch": p.branch, "remote": f"{p.remote}/{p.branch}",
+               "ready": True, "problem": None, "ahead": None, "behind": None,
+               "files": [it.path.name for it in good[p.key]]}
         try:
-            ahead, behind = state(p, fetch=not a.no_fetch)
-            line = f"{p.branch}, " + ("level with" if not (ahead or behind) else
-                                      f"{ahead} ahead, {behind} behind") + f" {p.remote}/{p.branch}"
+            row["ahead"], row["behind"] = state(p, fetch=not a.no_fetch)
         except Stop as e:
-            line = f"not ready: {e}"
-        waiting = ", ".join(it.path.name for it in good[p.key]) or "no files"
-        say(f"{p.key:12s} {p.dir}\n{'':12s} {line}\n{'':12s} {waiting}")
+            row["ready"], row["problem"] = False, str(e)
+        rows.append(row)
+    if a.json:
+        return as_json(rows)
+    for r in rows:
+        if r["ready"]:
+            line = f"{r['branch']}, " + ("level with" if not (r["ahead"] or r["behind"]) else
+                                         f"{r['ahead']} ahead, {r['behind']} behind") + f" {r['remote']}"
+        else:
+            line = f"not ready: {r['problem']}"
+        say(f"{r['project']:12s} {r['dir']}\n{'':12s} {line}\n{'':12s} {', '.join(r['files']) or 'no files'}")
     for f, why in bad:
         say(f"not applied: {f.name}: {why}")
     return 0
@@ -169,8 +200,60 @@ def cmd_push(a, projects):
     return 0
 
 
+def cmd_info(a, projects):
+    """One file: its project, ids and kind, the commits it holds, whether they are on the branch."""
+    f = Path(a.file)
+    if not f.exists() and (Path(a.box) / a.file).exists():
+        f = Path(a.box) / a.file
+    if not f.is_file():
+        raise Stop(f"no file {a.file} (here or in {a.box})", 2)
+    it = parse(f.resolve(), projects)
+    if isinstance(it, str):
+        raise Stop(f"{f.name} does not follow NAMING.md: {it}", 1)
+    d = describe(it)
+    p = it.project
+    try:
+        d["commits"] = bundle_commits(p, it.path) if it.kind == ".bundle" else mail_commits(it.path)
+    except Stop as e:
+        d["commits"], d["problem"] = [], str(e)
+    try:
+        state(p, fetch=False)
+        ref = f"{p.remote}/{p.branch}"
+        d["on_branch"] = applied(p, it, branch_patch_ids(p, ref), ref)
+    except Stop as e:
+        d["on_branch"], d["problem"] = None, d.get("problem") or str(e)
+    if a.json:
+        return as_json(d)
+    rng = it.first if it.first == it.last else f"{it.first} to {it.last}"
+    say(f"{it.path.name}\n  project  {p.key} ({p.dir})\n  id       {rng}\n  kind     {it.kind[1:]}")
+    if it.alias:
+        say(f"  name     old prefix {it.alias}: {p.key}-... is the standard")
+    for i, c in enumerate(d["commits"], 1):
+        say(f"  {i:2d}. {c['subject']}  ({c['author']})")
+    state_line = {True: f"on {p.remote}/{p.branch} already: gb apply skips it",
+                  False: f"not on {p.remote}/{p.branch}: gb apply applies it", None: "unknown"}[d["on_branch"]]
+    say(f"  state    {state_line}")
+    if d.get("problem"):
+        say(f"  note     {d['problem']}")
+    return 0
+
+
+def cmd_next(a, projects):
+    """The next id of each project (one past the highest seen), and a file name to fill in."""
+    rows = [{"project": p.key, "next": next_id(p, a.box)} for p in chosen(projects, a.project)]
+    if a.json:
+        return as_json(rows)
+    for r in rows:
+        say(f"{r['project']:12s} {r['next']:7s} {r['project']}-{r['next']}-<what>.patch")
+    return 0
+
+
 def cmd_version(a, projects):
-    say(f"gitbox {__version__} ({Path(__file__).resolve().parent})")
+    v = {"tool": "gb", "package": "gitbox", "version": __version__, "python": platform.python_version(),
+         "home": a.box, "package_dir": str(Path(__file__).resolve().parent)}
+    if a.json:
+        return as_json(v)
+    say(f"gitbox {__version__} ({v['package_dir']})\n  box     {a.box}\n  python  {v['python']}")
     return 0
 
 
@@ -184,10 +267,18 @@ def build_parser():
     ap.add_argument("--root", default=None, metavar="DIR",
                     help="the folder holding the clones (default: projects.ini's [settings] root)")
     sub = ap.add_subparsers(dest="cmd", metavar="<verb>")
-    sub.add_parser("list", help="the files here, their project and order; names not following NAMING.md")
+    p = sub.add_parser("list", help="the files here, their project and order; names not following NAMING.md")
+    p.add_argument("--json", action="store_true", help="a JSON list on stdout")
+    p = sub.add_parser("info", help="one file: its project and id, the commits it holds, whether they are applied")
+    p.add_argument("file", help="a file in the gitbox folder (its name) or anywhere (its path)")
+    p.add_argument("--json", action="store_true", help="as JSON on stdout")
+    p = sub.add_parser("next", help="the next id of a project (one past the highest seen)")
+    p.add_argument("project", nargs="*", help="a project's key (default: all)")
+    p.add_argument("--json", action="store_true", help="a JSON list on stdout")
     p = sub.add_parser("status", help="each project: its clone, its branch against the remote, its files")
     p.add_argument("project", nargs="*", help="a project's key (default: all)")
     p.add_argument("--no-fetch", action="store_true", help="do not fetch the remotes first")
+    p.add_argument("--json", action="store_true", help="a JSON list on stdout")
     p = sub.add_parser("apply", help="apply the files to their projects, then push")
     p.add_argument("project", nargs="*", help="only these projects (default: every one with files)")
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would happen, change nothing")
@@ -197,7 +288,8 @@ def build_parser():
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would be pushed, push nothing")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
-    sub.add_parser("version", help="the version")
+    p = sub.add_parser("version", help="the version, the gitbox folder, Python's")
+    p.add_argument("--json", action="store_true", help="as JSON on stdout")
     return ap, sub
 
 
@@ -205,7 +297,7 @@ def main(argv=None):
     ap, sub = build_parser()
     a = ap.parse_args(argv)
     if a.version:
-        a.cmd = "version"
+        a.cmd, a.json = "version", False
     if a.cmd in (None, "help"):
         topic = getattr(a, "topic", None)
         if topic and topic not in sub.choices:
@@ -216,8 +308,8 @@ def main(argv=None):
     try:
         a.box = str(Path(a.box).resolve()) if a.box else str(home())
         projects = load_projects(a.projects, a.root)
-        return {"list": cmd_list, "status": cmd_status, "apply": cmd_apply, "push": cmd_push,
-                "version": cmd_version}[a.cmd](a, projects)
+        return {"list": cmd_list, "info": cmd_info, "next": cmd_next, "status": cmd_status, "apply": cmd_apply,
+                "push": cmd_push, "version": cmd_version}[a.cmd](a, projects)
     except Stop as e:
         print(f"gb: {e}", file=sys.stderr)
         return e.status

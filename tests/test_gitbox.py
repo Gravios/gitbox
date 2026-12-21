@@ -4,6 +4,7 @@ folder, and patches, mboxes and a bundle made in an author's clones.
     python3 tests/test_gitbox.py
 """
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -65,6 +66,7 @@ dir = fiber-kit
 branch = main
 id = [0-9]{{4}}
 aliases = fiber-kit
+last = 0000
 [mufasa]
 dir = mufasa
 branch = main
@@ -115,6 +117,27 @@ id = 122[a-z]{{2}}
         ok("fk-0006-Drift.patch: <what> after the id" in out, "capitals in <what> are refused")
         ok("patch-fk-0007.patch: no project first" in out, "the project comes first")
         ok("notes.txt" not in out, "other files are not looked at")
+
+        print("info, next, --json")
+        rows = json.loads(run(box, ini, "list", "--json")[1])
+        ok([r["order"] for r in rows if r["applies"]] == [1, 2, 3, 4, 5]
+           and {r["file"].split("/")[-1] for r in rows if not r["applies"]} >= {"fk_0005_x.patch", "fk-5-x.patch"},
+           "list --json: every file, in order, and those not applied with why")
+        rc, out, _ = run(box, ini, "info", "fk-0002-0003-b-and-c.mbox", "--json")
+        d = json.loads(out)
+        ok(rc == 0 and [c["subject"] for c in d["commits"]] == ["fk: b", "fk: c"] and d["on_branch"] is False
+           and (d["first"], d["last"]) == ("0002", "0003"), "info: the mbox's commits, not on the branch yet")
+        rc, out, _ = run(box, ini, "info", str(box / "cli-lexicon-0001-pin.bundle"))
+        ok(rc == 0 and "1. lexicon: pin" in out and "gb apply applies it" in out, "info: a bundle's commits, by path")
+        ok(not git(root / "cli-lexicon", "for-each-ref", "refs/gitbox"), "info leaves no ref behind")
+        rc, _, err = run(box, ini, "info", "fk_0005_x.patch")
+        ok(rc == 1 and "does not follow NAMING.md" in err, "info on a badly named file: exit 1, why")
+        rc, out, _ = run(box, ini, "next", "--json")
+        ok(json.loads(out) == [{"project": "cli-lexicon", "next": "0002"}, {"project": "fk", "next": "0005"},
+                               {"project": "mufasa", "next": "122ab"}], "next: one past the highest id seen")
+        rows = json.loads(run(box, ini, "status", "--json", "--no-fetch")[1])
+        ok([(r["project"], r["ready"], r["ahead"], len(r["files"])) for r in rows] ==
+           [("cli-lexicon", True, 0, 1), ("fk", True, 0, 3), ("mufasa", True, 0, 1)], "status --json")
 
         print("apply -n")
         rc, out, _ = run(box, ini, "apply", "-n")
@@ -194,6 +217,8 @@ id = 122[a-z]{{2}}
         ini.write_text(ini.read_text().replace("check = test -e nothing-here", "check = test -e f.txt"))
         rc, out, _ = run(box, ini, "push", "fk")
         ok(rc == 0 and "fk: f" in git(remotes / "fiber-kit.git", "log", "--format=%s", "main"), "pushed once it passes")
+
+        ok(run(box, ini, "next", "fk")[1].split()[:2] == ["fk", "0007"], "next counts the applied files too")
 
         print("help, version, usage errors")
         ok(run(box, ini, "version")[1].startswith(f"gitbox {__version__}"), "version")

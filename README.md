@@ -63,8 +63,13 @@ run `gb apply` again.
 | `gb apply fk ns` | only these projects |
 | `gb apply --no-push` | apply, push later with `gb push` |
 | `gb status` | each clone: its branch against the remote, the files waiting for it |
+| `gb info FILE` | what a file holds (its commits) and whether it is on its project's branch already |
+| `gb next [PROJECT]` | the next id of a project, for naming a new file |
 | `gb push [PROJECT]` | push clones left ahead of their remote |
 | `gb help [verb]`, `gb version` | |
+
+`list`, `status`, `info`, `next` and `version` take `--json` (a JSON list or object on stdout, nothing
+else there).
 
 Exit status: 0 done; 1 a file did not apply, a check failed or a push failed; 2 a usage error or a
 clone that is not ready.

@@ -34,6 +34,8 @@ class Project:
     aliases: list = field(default_factory=list)
     check: str = ""
     remote: str = "origin"
+    last: str = ""             # the last id used when projects.ini was written (a floor for `gb next`)
+    lexicon_after: str = ""    # run after `gb lexicon update` pins a new cli-lexicon (e.g. uv lock)
 
 
 def load_projects(ini=None, root=None):
@@ -53,7 +55,8 @@ def load_projects(ini=None, root=None):
         out.append(Project(key=key, dir=base / s.get("dir", key), url=s.get("url", ""),
                            branch=s.get("branch", "main"), id_re=s.get("id", "[0-9]{4}"),
                            aliases=s.get("aliases", "").split(), check=s.get("check", ""),
-                           remote=s.get("remote", remote)))
+                           remote=s.get("remote", remote), last=s.get("last", ""),
+                           lexicon_after=s.get("lexicon_after", "")))
     return out
 
 
@@ -224,3 +227,76 @@ def push(p: Project, say=print):
     if r.returncode:
         raise Stop(f"{p.key}: git push failed: {r.stderr.strip()}", 1)
     say(f"{p.key}: pushed to {p.remote}/{p.branch}")
+
+
+# ── ids ───────────────────────────────────────────────────────────────────────
+def bump(ident):
+    """The id after `ident`: 0220 -> 0221; 122mk -> 122ml, 122mz -> 122na (letters count on, a-z)."""
+    if ident.isdigit():
+        return str(int(ident) + 1).zfill(len(ident))
+    head = ident.rstrip("abcdefghijklmnopqrstuvwxyz")
+    letters = list(ident[len(head):])
+    i = len(letters) - 1
+    while i >= 0:
+        if letters[i] != "z":
+            letters[i] = chr(ord(letters[i]) + 1)
+            break
+        letters[i] = "a"
+        i -= 1
+    else:
+        letters.insert(0, "a")
+    return head + "".join(letters)
+
+
+def _id_key(ident):
+    return (len(ident), ident)       # 0999 < 1000; 122mz < 122na (same length)
+
+
+def used_ids(p: Project, box):
+    """Every id of the project seen: projects.ini's `last`, the files waiting and those in applied/."""
+    seen = [p.last] if p.last else []
+    paths = list(files(box))
+    if (Path(box) / "applied").is_dir():
+        paths += [f for f in (Path(box) / "applied").rglob("*") if f.suffix in KINDS]
+    for f in paths:
+        it = parse(f, [p])
+        if isinstance(it, Item):
+            seen += [it.first, it.last]
+    return sorted(set(seen), key=_id_key)
+
+
+def next_id(p: Project, box):
+    seen = used_ids(p, box)
+    if not seen:
+        raise Stop(f"{p.key}: no id seen yet: set `last` in projects.ini", 2)
+    return bump(seen[-1])
+
+
+# ── what a file holds ─────────────────────────────────────────────────────────
+def mail_commits(path):
+    """[{subject, author, date}] of a .patch or .mbox, from its mail headers."""
+    out = []
+    for part in split_mbox(path):
+        head = part.split("\n\n", 1)[0]
+        h = {}
+        for line in re.sub(r"\n[ \t]+", " ", head).splitlines():
+            k, _, v = line.partition(":")
+            if k in ("From", "Date", "Subject") and k not in h:
+                h[k] = v.strip()
+        out.append({"subject": re.sub(r"^\[PATCH[^\]]*\]\s*", "", h.get("Subject", "")),
+                    "author": h.get("From", ""), "date": h.get("Date", "")})
+    return out
+
+
+def bundle_commits(p: Project, path):
+    """[{subject, author, date, commit}] of a bundle, read through the project's clone (its
+    prerequisites are there); the temporary ref is removed."""
+    git(p.dir, "bundle", "verify", "-q", str(path))
+    ref = "refs/gitbox/info"
+    git(p.dir, "fetch", "-q", str(path), f"{p.branch}:{ref}")
+    try:
+        log = out(p.dir, "log", "--reverse", "--format=%H%x00%s%x00%an <%ae>%x00%aD", f"HEAD..{ref}")
+    finally:
+        git(p.dir, "update-ref", "-d", ref, check=False)
+    return [dict(zip(("commit", "subject", "author", "date"), ln.split("\0"))) for ln in log.splitlines() if ln]
+

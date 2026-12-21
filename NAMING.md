@@ -31,7 +31,7 @@ files):
 ## The id
 
 Each project counts its own changes; the next id is one past the highest one used, whoever made the
-change. Ids are not reused, also when a change was dropped. On 2026-12-21 the last ones were:
+change: `gb next PROJECT` says it (from projects.ini's `last` and the files here and in `applied/`). Ids are not reused, also when a change was dropped. On 2026-12-21 the last ones were:
 cli-lexicon 0014, fk 0220, ns 0466, freedlc 0006, mufasa 122mk, ns3sb 0007, gitbox 0001 (this
 repository's first commit).
 
