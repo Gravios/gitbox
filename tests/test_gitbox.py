@@ -1,0 +1,208 @@
+"""gitbox end to end, on throwaway repositories: bare "GitHub" remotes, the clones beside a box
+folder, and patches, mboxes and a bundle made in an author's clones.
+
+    python3 tests/test_gitbox.py
+"""
+import io
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import gitbox  # noqa: E402
+
+fails = 0
+ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+       "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+os.environ.update({k: ENV[k] for k in ENV if k.startswith("GIT_")})
+
+
+def ok(cond, what):
+    global fails
+    print(f"  {'ok  ' if cond else 'FAIL'} {what}")
+    fails += not cond
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def commit(repo, name, text, msg):
+    (Path(repo) / name).write_text(text)
+    git(repo, "add", name)
+    git(repo, "commit", "-qm", msg)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def run(box, ini, *argv):
+    o, e = io.StringIO(), io.StringIO()
+    with redirect_stdout(o), redirect_stderr(e):
+        rc = gitbox.main(["--box", str(box), "--projects", str(ini), *argv])
+    return rc, o.getvalue(), e.getvalue()
+
+
+def main():
+    tmp = Path(tempfile.mkdtemp(prefix="gitbox-test-"))
+    try:
+        remotes, root, author, box = tmp / "github", tmp / "code", tmp / "author", tmp / "code" / "gitbox"
+        for d in (remotes, root, author, box):
+            d.mkdir(parents=True)
+        ini = box / "projects.ini"
+        ini.write_text(f"""[settings]
+root = {root}
+[cli-lexicon]
+dir = cli-lexicon
+branch = main
+id = [0-9]{{4}}
+[fk]
+dir = fiber-kit
+branch = main
+id = [0-9]{{4}}
+aliases = fiber-kit
+[mufasa]
+dir = mufasa
+branch = main
+id = 122[a-z]{{2}}
+""")
+        heads = {}
+        for name in ("cli-lexicon", "fiber-kit", "mufasa"):
+            bare = remotes / f"{name}.git"
+            subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+            a = author / name
+            subprocess.run(["git", "clone", "-q", str(bare), str(a)], check=True, capture_output=True)
+            git(a, "checkout", "-q", "-b", "main")
+            commit(a, "README", "one\n", "start")
+            git(a, "push", "-q", "origin", "main")
+            subprocess.run(["git", "clone", "-q", str(bare), str(root / name)], check=True, capture_output=True)
+            heads[name] = git(a, "rev-parse", "HEAD")
+
+        # the author's changes, named by NAMING.md
+        a = author / "fiber-kit"
+        commit(a, "a.txt", "a\n", "fk: a")
+        git(a, "format-patch", "-q", "-1", "-o", str(tmp))
+        shutil.move(str(next(tmp.glob("0001-*.patch"))), box / "fk-0001-add-a.patch")
+        base = git(a, "rev-parse", "HEAD")
+        commit(a, "b.txt", "b\n", "fk: b")
+        commit(a, "c.txt", "c\n", "fk: c")
+        (box / "fk-0002-0003-b-and-c.mbox").write_text(git(a, "format-patch", "--stdout", f"{base}..HEAD") + "\n")
+        commit(a, "d.txt", "d\n", "fk: d")
+        (box / "fiber-kit-0004-add-d.patch").write_text(git(a, "format-patch", "--stdout", "-1") + "\n")
+        a = author / "cli-lexicon"
+        lex_tip = commit(a, "pin.py", "x\n", "lexicon: pin")
+        git(a, "bundle", "create", "-q", str(box / "cli-lexicon-0001-pin.bundle"), "origin/main..main")
+        a = author / "mufasa"
+        commit(a, "m.txt", "m\n", "mufasa: m")
+        (box / "mufasa-122aa-add-m.patch").write_text(git(a, "format-patch", "--stdout", "-1") + "\n")
+        for bad in ("fk_0005_x.patch", "fk-5-x.patch", "fk-0006-Drift.patch", "patch-fk-0007.patch", "notes.txt"):
+            (box / bad).write_text("x\n")
+
+        print("list")
+        rc, out, _ = run(box, ini, "list")
+        lines = out.splitlines()
+        order = [ln.split()[4] for ln in lines if ln[:3].strip().isdigit()]
+        ok(order == ["cli-lexicon-0001-pin.bundle", "fk-0001-add-a.patch", "fk-0002-0003-b-and-c.mbox",
+                     "fiber-kit-0004-add-d.patch", "mufasa-122aa-add-m.patch"],
+           f"projects.ini's order, then the id: {order}")
+        ok("(old prefix fiber-kit: use fk)" in out, "an old prefix is accepted, with a note")
+        ok("fk_0005_x.patch: '_' instead of '-'" in out, "'_' is refused")
+        ok("fk-5-x.patch: fk's id is [0-9]{4}" in out, "a short id is refused, with the pattern")
+        ok("fk-0006-Drift.patch: <what> after the id" in out, "capitals in <what> are refused")
+        ok("patch-fk-0007.patch: no project first" in out, "the project comes first")
+        ok("notes.txt" not in out, "other files are not looked at")
+
+        print("apply -n")
+        rc, out, _ = run(box, ini, "apply", "-n")
+        ok(rc == 0 and "fk: would apply fk-0002-0003-b-and-c.mbox" in out and "would push" in out, "a plan")
+        ok(git(remotes / "fiber-kit.git", "rev-parse", "main") == heads["fiber-kit"]
+           and (box / "fk-0001-add-a.patch").exists(), "-n changes nothing")
+
+        print("a clone that is not ready stops it, before anything is applied")
+        git(root / "fiber-kit", "checkout", "-q", "-b", "other")
+        rc, _, err = run(box, ini, "apply", "fk")
+        ok(rc == 2 and "fiber-kit is on other, not main" in err, "on another branch: exit 2, says how")
+        git(root / "fiber-kit", "checkout", "-q", "main")
+
+        print("apply")
+        (root / "mufasa" / "README").write_text("my own edit, not committed\n")      # as in a real clone
+        rc, out, err = run(box, ini, "apply")
+        ok(rc == 0, f"exit 0 ({err.strip()})")
+        ok(out.index("cli-lexicon: applied") < out.index("fk: applied") < out.index("mufasa: applied"),
+           "cli-lexicon first, then fk, then mufasa")
+        ok(git(remotes / "cli-lexicon.git", "rev-parse", "main") == lex_tip,
+           "the bundle's commit is on the remote with its hash")
+        ok(git(remotes / "fiber-kit.git", "log", "--format=%s", "-4", "main").splitlines() ==
+           ["fk: d", "fk: c", "fk: b", "fk: a"], "fk's four commits pushed, in order")
+        ok(git(remotes / "mufasa.git", "log", "--format=%s", "-1", "main") == "mufasa: m", "mufasa pushed")
+        ok((root / "mufasa" / "README").read_text() == "my own edit, not committed\n",
+           "an uncommitted edit of a file the patch does not touch stays as it was")
+        archived = sorted(p.name for p in (box / "applied").rglob("*") if p.is_file())
+        ok(len(archived) == 5 and not list(box.glob("fk-0001*")), "the applied files moved to applied/<date>/")
+
+        print("a file already applied is skipped")
+        shutil.copy(next((box / "applied").rglob("fk-0001-add-a.patch")), box / "fk-0001-add-a.patch")
+        rc, out, _ = run(box, ini, "apply", "fk")
+        ok(rc == 0 and "fk-0001-add-a.patch: on main already, skipped" in out
+           and not (box / "fk-0001-add-a.patch").exists(), "skipped and archived")
+
+        print("a patch that does not apply stops everything after it")
+        a = author / "cli-lexicon"
+        git(a, "fetch", "-q")
+        git(a, "reset", "-q", "--hard", "origin/main")
+        commit(a, "README", "two\n", "lexicon: conflicting")
+        (box / "cli-lexicon-0002-conflict.patch").write_text(git(a, "format-patch", "--stdout", "-1") + "\n")
+        commit(root / "cli-lexicon", "README", "local\n", "someone else's change")
+        git(root / "cli-lexicon", "push", "-q", "origin", "main")
+        a = author / "fiber-kit"
+        commit(a, "e.txt", "e\n", "fk: e")
+        (box / "fk-0005-add-e.patch").write_text(git(a, "format-patch", "--stdout", "-1") + "\n")
+        before = git(root / "cli-lexicon", "rev-parse", "HEAD")
+        rc, out, err = run(box, ini, "apply")
+        ok(rc == 1 and "cli-lexicon-0002-conflict.patch: git am failed" in err,
+           f"exit 1, which file ({err.strip()[:80]})")
+        gd = Path(git(root / "cli-lexicon", "rev-parse", "--absolute-git-dir"))
+        ok(git(root / "cli-lexicon", "rev-parse", "HEAD") == before and not (gd / "rebase-apply").exists(),
+           "the clone is back where it was, no am under way")
+        ok((box / "cli-lexicon-0002-conflict.patch").exists() and (box / "fk-0005-add-e.patch").exists()
+           and "fk: e" not in git(remotes / "fiber-kit.git", "log", "--format=%s", "main"),
+           "the failed file stays; fk, after it, untouched")
+        (box / "cli-lexicon-0002-conflict.patch").unlink()
+
+        print("--no-push, then push; a clone ahead stops apply")
+        rc, out, _ = run(box, ini, "apply", "--no-push", "fk")
+        ok(rc == 0 and "not pushed (--no-push)" in out
+           and "fk: e" not in git(remotes / "fiber-kit.git", "log", "--format=%s", "main"), "applied, not pushed")
+        commit(author / "fiber-kit", "f.txt", "f\n", "fk: f")
+        (box / "fk-0006-add-f.patch").write_text(git(author / "fiber-kit", "format-patch", "--stdout", "-1") + "\n")
+        rc, _, err = run(box, ini, "apply", "fk")
+        ok(rc == 2 and "1 commit(s) not on origin/main: gitbox push fk" in err, "ahead: exit 2, says gitbox push")
+        rc, out, _ = run(box, ini, "push")
+        log = git(remotes / "fiber-kit.git", "log", "--format=%s", "main")
+        ok(rc == 0 and "fk: pushed" in out and "fk: e" in log, "gitbox push pushes it")
+
+        print("a failing check stops the push")
+        ini.write_text(ini.read_text().replace("aliases = fiber-kit",
+                                               "aliases = fiber-kit\ncheck = test -e nothing-here"))
+        rc, _, err = run(box, ini, "apply", "fk")
+        log = git(remotes / "fiber-kit.git", "log", "--format=%s", "main")
+        ok(rc == 1 and "the check failed" in err and "fk: f" not in log, "exit 1, applied but not pushed")
+        ini.write_text(ini.read_text().replace("check = test -e nothing-here", "check = test -e f.txt"))
+        rc, out, _ = run(box, ini, "push", "fk")
+        ok(rc == 0 and "fk: f" in git(remotes / "fiber-kit.git", "log", "--format=%s", "main"), "pushed once it passes")
+
+        print("help, version, usage errors")
+        ok(run(box, ini, "version")[1].startswith(f"gitbox {gitbox.__version__}"), "version")
+        ok(run(box, ini, "help", "nope")[0] == 2, "help on an unknown verb: exit 2")
+        ok(run(box, ini, "apply", "nope")[0] == 2, "an unknown project: exit 2")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
+    print(f"test_gitbox: {'PASS' if not fails else 'FAIL'} ({fails} failed)")
+    sys.exit(1 if fails else 0)

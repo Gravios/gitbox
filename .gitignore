@@ -1,0 +1,6 @@
+# the box: changes waiting to be applied, and those applied
+/*.patch
+/*.mbox
+/*.bundle
+/applied/
+__pycache__/
