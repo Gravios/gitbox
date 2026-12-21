@@ -105,11 +105,22 @@ clone that is not ready.
 The patches, mboxes and bundles in `gitbox/`, and `applied/`, are not part of this repository
 (`.gitignore`).
 
+## Platforms
+
+Linux, macOS and Windows, with Python 3.9 to 3.13 and git on the PATH (Git for Windows on
+Windows); `gb install completion` writes bash, zsh (macOS's default) or PowerShell completion.
+On Windows a project's `check` and `lexicon_after` run in `cmd`, so write them for it (`uv lock`
+runs in both). A commit subject the console cannot show (a pipe on Windows is cp1252) is written as
+`\uXXXX`, not an error.
+
 ## Test
 
 ```bash
 python3 tests/run_all.py
 ```
+
+The tests run on Linux and macOS (they use bash); Python 3.9 and 3.10 need `tomli`, which
+installing gitbox brings.
 
 - `test_gitbox.py`: throwaway remotes and clones; list, info, next, apply (-n, --no-push, a conflict, a
   check that fails), push and the naming rules.

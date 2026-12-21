@@ -438,7 +438,16 @@ def _verbs(ap):
     return next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
 
 
+def _safe_streams():
+    """A character the console cannot show (a Windows pipe is cp1252) or a byte that is not
+    UTF-8 in a commit message is written as \\uXXXX or \\xNN instead of stopping gb."""
+    for s in (sys.stdout, sys.stderr):
+        if hasattr(s, "reconfigure"):
+            s.reconfigure(errors="backslashreplace")
+
+
 def main(argv=None):
+    _safe_streams()
     ap = build_parser()
     sub = _verbs(ap)
     a = ap.parse_args(argv)

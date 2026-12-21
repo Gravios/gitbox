@@ -136,6 +136,27 @@ id = 122[a-z]{{2}}
         rc, out, _ = run(box, ini, "info", str(box / "cli-lexicon-0001-pin.bundle"))
         ok(rc == 0 and "1. lexicon: pin" in out and "gb apply applies it" in out, "info: a bundle's commits, by path")
         ok(not git(root / "cli-lexicon", "for-each-ref", "refs/gitbox"), "info leaves no ref behind")
+        # a subject and a name that are not ASCII: format-patch writes them as =?UTF-8?q?...?=, and a
+        # console that is not UTF-8 (a Windows pipe is cp1252) cannot show them
+        scratch = tmp / "scratch"
+        subprocess.run(["git", "clone", "-q", str(author / "fiber-kit"), str(scratch)], check=True, capture_output=True)
+        (scratch / "u.txt").write_text("u\n")
+        git(scratch, "add", "u.txt")
+        git(scratch, "-c", "user.name=J\u00fcrgen", "commit", "-qm", "fk: caf\u00e9 \u2192 \u00b5m",
+            "--author", "J\u00fcrgen <j@j>")
+        upatch = tmp / "fk-0009-utf8.patch"
+        upatch.write_text(git(scratch, "format-patch", "--stdout", "-1") + "\n", encoding="utf-8")
+        ok("=?UTF-8?" in upatch.read_text(encoding="utf-8"), "control: the patch's headers are RFC 2047 encoded")
+        rc, out, _ = run(box, ini, "info", str(upatch), "--json")
+        c = json.loads(out)["commits"][0] if rc == 0 else {}
+        ok(c.get("subject") == "fk: caf\u00e9 \u2192 \u00b5m" and c.get("author", "").startswith("J\u00fcrgen"),
+           f"info: an encoded subject and name are decoded: {c}")
+        pp = os.pathsep.join([str(HERE.parent), str(HERE.parent / "external" / "cli-lexicon" / "src"),
+                              os.environ.get("PYTHONPATH", "")])
+        r = subprocess.run([sys.executable, "-m", "gitbox", "--box", str(box), "--projects", str(ini), "info", str(upatch)],
+                           capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": pp})
+        ok(r.returncode == 0 and b"caf\xe9 \\u2192 \xb5m" in r.stdout,
+           f"info on a cp1252 console: what it cannot show is escaped, gb goes on (exit {r.returncode})")
         rc, _, err = run(box, ini, "info", "fk_0005_x.patch")
         ok(rc == 1 and "does not follow NAMING.md" in err, "info on a badly named file: exit 1, why")
         rc, out, _ = run(box, ini, "next", "--json")

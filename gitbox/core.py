@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from email.header import decode_header, make_header
 from pathlib import Path
 
 KINDS = (".patch", ".mbox", ".bundle")
@@ -282,6 +283,15 @@ def next_id(p: Project, box):
 
 
 # ── what a file holds ─────────────────────────────────────────────────────────
+def _header(v):
+    """A mail header as text: git format-patch writes a name or subject that is not ASCII as
+    =?UTF-8?q?...?= (RFC 2047)."""
+    try:
+        return str(make_header(decode_header(v)))
+    except (ValueError, LookupError, UnicodeDecodeError):
+        return v
+
+
 def mail_commits(path):
     """[{subject, author, date}] of a .patch or .mbox, from its mail headers."""
     out = []
@@ -291,7 +301,7 @@ def mail_commits(path):
         for line in re.sub(r"\n[ \t]+", " ", head).splitlines():
             k, _, v = line.partition(":")
             if k in ("From", "Date", "Subject") and k not in h:
-                h[k] = v.strip()
+                h[k] = _header(v.strip())
         out.append({"subject": re.sub(r"^\[PATCH[^\]]*\]\s*", "", h.get("Subject", "")),
                     "author": h.get("From", ""), "date": h.get("Date", "")})
     return out
