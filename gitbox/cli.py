@@ -27,6 +27,7 @@ stays here.
                                 apply (and push); -n: say what would happen, change nothing
     gb push [PROJECT ...]   push projects left ahead of their remote (after apply --no-push)
     gb set box [DIR]        the folder the patches are put in (no DIR: which it is, and why)
+    gb register [DIR ...]   find each project's clone by its remote, whatever its folder is called
     gb help [verb]  |  gb version  |  -V
 
 Exit status: 0 done, 1 a file did not apply or a push failed (gitbox stopped there), 2 a usage
@@ -53,15 +54,21 @@ from .core import (
     box_dir,
     branch_patch_ids,
     bundle_commits,
+    clones,
     git,
     items,
     load_projects,
     mail_commits,
+    match_clones,
     next_id,
     parse,
     push,
+    record,
+    registered,
+    root_dir,
     set_box,
     state,
+    url_key,
     user_config,
 )
 
@@ -116,7 +123,8 @@ def cmd_status(a, projects):
     good, bad = items(projects, a.box)
     rows = []
     for p in chosen(projects, a.project):
-        row = {"project": p.key, "dir": str(p.dir), "branch": p.branch, "remote": f"{p.remote}/{p.branch}",
+        row = {"project": p.key, "dir": str(p.dir), "dir_from": p.dir_from, "branch": p.branch,
+               "remote": f"{p.remote}/{p.branch}",
                "ready": True, "problem": None, "ahead": None, "behind": None,
                "files": [it.path.name for it in good[p.key]]}
         try:
@@ -295,17 +303,6 @@ def lexicon_module():
     return cli_lexicon
 
 
-def _url_key(url):
-    """github.com/gravios/fiber-kit for https://, ssh and git@ forms (a local path as it is)."""
-    u = url.strip().rstrip("/")
-    u = u[:-4] if u.endswith(".git") else u
-    for prefix in ("https://", "http://", "ssh://git@", "ssh://", "git@"):
-        if u.startswith(prefix):
-            u = u[len(prefix):]
-            break
-    return u.replace(":", "/", 1).lower() if "github.com:" in u else u.lower()
-
-
 def cmd_doctor(a, projects):
     """The machine (Python, git, cli-lexicon), the gitbox folder, each project's clone, tab completion;
     exit 1 when gb cannot work (no git, no projects.ini, a folder it cannot write)."""
@@ -331,11 +328,12 @@ def cmd_doctor(a, projects):
         good, bad = items(projects, a.box)
     for p in projects:
         if not (p.dir / ".git").exists():
-            r("warn", p.key, f"no clone at {p.dir}: clone {p.url or 'it'} there, or set its dir in projects.ini")
+            r("warn", p.key, f"no clone at {p.dir}" + (f" (registered: {p.lost}, gone)" if p.lost else "")
+              + f": gb register finds it, whatever its folder is called; or clone {p.url or 'it'} there")
             continue
         branch = git(p.dir, "rev-parse", "--abbrev-ref", "HEAD", check=False).stdout.strip()
         remote = git(p.dir, "remote", "get-url", p.remote, check=False).stdout.strip()
-        if p.url and _url_key(remote) != _url_key(p.url):
+        if p.url and url_key(remote) != url_key(p.url):
             r("warn", p.key, f"{p.remote} is {remote or 'missing'}, projects.ini says {p.url}")
         elif branch != p.branch:
             r("warn", p.key, f"{p.dir} is on {branch}, gb applies to {p.branch}")
@@ -382,6 +380,82 @@ def cmd_version(a, projects):
     say(f"gitbox {__version__} ({v['package_dir']})\n  box     {a.box}  (from {a.box_from})\n"
         f"  python  {v['python']}")
     return 0
+
+
+def find_missing(a, projects):
+    """A project whose clone is not where projects.ini says and that gb register has not recorded: look
+    for it under the clones' folder once (by its remote) and record it when there is exactly one.
+    Said on stderr, so that --json output stays JSON."""
+    missing = [p for p in projects if p.url and not (p.dir / ".git").exists() and not p.lost]
+    if not missing:
+        return
+    root = root_dir(a.projects, a.root)
+    if not root.is_dir():
+        return
+    found = match_clones(missing, clones([root]))
+    new = {}
+    for p in missing:
+        if len(found[p.key]) == 1:
+            d, r = found[p.key][0]
+            new[p.key] = (d, r, p.url)
+            p.dir, p.dir_from, p.remote = d, "gb register", r
+            print(f"gb: {p.key} is the clone in {d} (found by its remote, recorded; gb register to review)",
+                  file=sys.stderr)
+        elif found[p.key]:
+            print(f"gb: {p.key}: several clones under {root}: gb register says which", file=sys.stderr)
+    if new:
+        record(new)
+
+
+def cmd_register(a, projects):
+    """gb register [DIR...] [--depth N] [-n] [--forget PROJECT...]: find the projects' clones by their
+    remotes and record where each is (your config); a clone named by its own path wins."""
+    if a.forget:
+        keys = [p.key for p in chosen(projects, a.forget)]
+        path = record({}, forget=keys, dry_run=a.dry_run)
+        say(f"{'would forget' if a.dry_run else 'forgot'} {', '.join(keys)} in {path}")
+        return 0
+    no_url = [p.key for p in projects if not p.url]
+    folders = [Path(d).expanduser().resolve() for d in a.dirs] or [root_dir(a.projects, a.root)]
+    for f in folders:
+        if not f.is_dir():
+            raise Stop(f"no folder {f}", 2)
+    named = {f for f in folders if (f / ".git").exists()}          # a clone given by its own path
+    found = match_clones(projects, clones(folders, a.depth))
+    before = registered()
+    new, rows, bad = {}, [], 0
+    for p in projects:
+        cands = found[p.key]
+        pick = [c for c in cands if c[0] in named] or cands
+        if len(pick) > 1:
+            known = [c for c in pick if before.get(p.key, (None,))[0] == c[0]] or [c for c in pick if c[0] == p.dir]
+            pick = known[:1] if known else pick
+        if not cands:
+            where = (f"kept {p.dir} ({p.dir_from})" if (p.dir / ".git").exists() else "no clone found")
+            rows.append((p.key, "-", where if p.url else "projects.ini gives no url to look for"))
+            continue
+        if len(pick) > 1:
+            rows.append((p.key, "?", "several clones: " + ", ".join(str(c) for c, _ in pick)
+                         + f"; choose one: gb register {pick[0][0]}"))
+            bad += 1
+            continue
+        d, r = pick[0]
+        same = before.get(p.key, (None, ""))[0] == d
+        new[p.key] = (d, r, p.url)
+        via = f"  (remote {r})" if r != "origin" else ""
+        others = [str(c) for c, _ in cands if c != d]
+        why = "" if not others else ("  (the one recorded before" if before.get(p.key, (None,))[0] == d
+                                      else "  (projects.ini's dir" if d == p.dir else "  (the one named") \
+            + "; also: " + ", ".join(others) + ")"
+        rows.append((p.key, "=" if same else "+", f"{d}{via}{why}"))
+    path = record(new, dry_run=a.dry_run)
+    w = max(len(k) for k, _, _ in rows)
+    for k, mark, text in rows:
+        say(f"  {mark} {k:<{w}}  {text}")
+    changed = sum(1 for _, m, _ in rows if m == "+")
+    say(f"{'would record' if a.dry_run else 'recorded'} {len(new)} clone(s), {changed} new or moved, in {path}"
+        + ("" if not no_url else f"; no url in projects.ini: {', '.join(no_url)}"))
+    return 1 if bad else 0
 
 
 def cmd_set(a, projects):
@@ -472,6 +546,14 @@ def build_parser():
     p.add_argument("dir", nargs="?", default=None, metavar="DIR", help="the folder (made if missing)")
     p.add_argument("--reset", action="store_true", help="remove the setting: projects.ini's box again")
     p.add_argument("-n", "--dry-run", action="store_true", help="say what would be set, change nothing")
+    p = sub.add_parser("register", help="find each project's clone by its remote (whatever its folder is called) "
+                                        "under the clones' folder or DIR..., and record where it is (your config)")
+    p.add_argument("dirs", nargs="*", metavar="DIR", help="folders to look in, or a clone itself (default: the "
+                                                         "folder holding the clones, projects.ini's root)")
+    p.add_argument("--depth", type=int, default=2, help="how many folders down to look (default 2)")
+    p.add_argument("--forget", nargs="+", metavar="PROJECT", default=None,
+                   help="drop these projects' records: projects.ini's dir again")
+    p.add_argument("-n", "--dry-run", action="store_true", help="say what would be recorded, record nothing")
     p = sub.add_parser("help", help="the verbs, or one verb's help")
     p.add_argument("topic", nargs="?", help="a verb")
     p = sub.add_parser("version", help="the version, the box (and where it came from), Python's")
@@ -510,9 +592,12 @@ def main(argv=None):
         box, a.box_from = box_dir(a.projects, a.box)
         a.box = str(box)
         projects = load_projects(a.projects, a.root)
+        if a.cmd not in ("register", "set", "completion", "install", "version"):
+            find_missing(a, projects)
         return {"list": cmd_list, "info": cmd_info, "next": cmd_next, "status": cmd_status, "apply": cmd_apply,
                 "push": cmd_push, "lexicon": cmd_lexicon, "doctor": cmd_doctor, "completion": cmd_completion,
-                "install": cmd_install, "version": cmd_version, "set": cmd_set}[a.cmd](a, projects)
+                "install": cmd_install, "version": cmd_version, "set": cmd_set,
+                "register": cmd_register}[a.cmd](a, projects)
     except Stop as e:
         print(f"gb: {e}", file=sys.stderr)
         return e.status

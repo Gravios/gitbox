@@ -17,6 +17,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from gitbox.cli import main as gb_main  # noqa: E402
 
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="gitbox-cfg-")   # never the real ~/.config
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"]
+os.environ.pop("GITBOX_BOX", None)
 fails = 0
 os.environ.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                    "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",

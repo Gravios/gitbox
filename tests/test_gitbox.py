@@ -22,6 +22,9 @@ fails = 0
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
        "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 os.environ.update({k: ENV[k] for k in ENV if k.startswith("GIT_")})
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="gitbox-cfg-")   # never the real ~/.config
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"]
+os.environ.pop("GITBOX_BOX", None)
 
 
 def ok(cond, what):
@@ -290,6 +293,77 @@ id = 122[a-z]{{2}}
            and user_config({"XDG_CONFIG_HOME": "/x"}, "darwin") == Path("/x/gitbox/config.ini"),
            "the config: %APPDATA% on Windows, $XDG_CONFIG_HOME elsewhere")
         ini.write_text(ini.read_text().replace("box = ../patches\n", "", 1))
+
+        print("gb register: the clones by their remotes, whatever their folders are called")
+        from gitbox.core import url_key
+        ok(len({url_key(u) for u in ("https://github.com/Gravios/fiber-kit.git", "git@github.com:Gravios/fiber-kit.git",
+                                     "ssh://git@github.com/Gravios/fiber-kit", "https://github.com/gravios/fiber-kit/")}) == 1,
+           "one repository in its https, git@ and ssh forms")
+        reg_ini = tmp / "reg.ini"
+        reg_ini.write_text(f"""[settings]
+root = {root}
+[cli-lexicon]
+dir = cli-lexicon
+url = {remotes / 'cli-lexicon.git'}
+[fk]
+dir = fiber-kit
+url = {remotes / 'fiber-kit.git'}
+[mufasa]
+dir = mufasa
+url = {remotes / 'mufasa.git'}
+""")
+        reg_text = reg_ini.read_text()
+
+        def rg(*argv):
+            o, e = io.StringIO(), io.StringIO()
+            with redirect_stdout(o), redirect_stderr(e):
+                rc = gb_main(["--box", str(box), "--projects", str(reg_ini), *argv])
+            return rc, o.getvalue(), e.getvalue()
+
+        (root / "work").mkdir()
+        shutil.move(str(root / "fiber-kit"), str(root / "work" / "fk-clone"))     # another name, one level down
+        git(root / "work" / "fk-clone", "remote", "rename", "origin", "github")
+        subprocess.run(["git", "clone", "-q", str(remotes / "fiber-kit.git"), str(root / "other" / "fk-two")],
+                       check=True, capture_output=True)
+        nested = root / "cli-lexicon" / "external" / "sub"                       # a clone inside a clone
+        subprocess.run(["git", "clone", "-q", str(remotes / "fiber-kit.git"), str(nested)], check=True, capture_output=True)
+        rc, out, err = rg("status", "fk", "--json")
+        ok(rc == 2 or '"ready": false' in out, "before: fk's clone is not where projects.ini says")
+        rc, out, _ = rg("register", "-n")
+        ok(not (cfgdir / "gitbox" / "config.ini").exists() or "[project" not in (cfgdir / "gitbox" / "config.ini").read_text(),
+           "-n: nothing recorded")
+        rc, out, _ = rg("register")
+        ok(rc == 1 and "several clones" in out and "fk-clone" in out and "fk-two" in out and str(nested) not in out,
+           "two clones of fk: both named, none chosen, exit 1; the clone inside a clone is not one")
+        ok("= cli-lexicon" in out.replace("+ cli-lexicon", "= cli-lexicon") and "mufasa" in out, "the others found")
+        rc, out, _ = rg("register", str(root / "work" / "fk-clone"))
+        ok(rc == 0 and "fk-clone" in out and "remote github" in out, "a clone named by its path wins; its remote is github")
+        rc, out, _ = rg("status", "fk", "--json")
+        row = json.loads(out)[0] if rc == 0 else {}
+        ok(row.get("ready") and row.get("dir", "").endswith("fk-clone") and row.get("dir_from") == "gb register"
+           and row.get("remote") == "github/main", f"fk works from its clone, whatever the folder: {row}")
+        ok(reg_ini.read_text() == reg_text, "projects.ini unchanged: the record is in your config")
+        other_ini = tmp / "other.ini"
+        other_ini.write_text(f"[settings]\nroot = {root}\n[fk]\ndir = fiber-kit\nurl = https://example.org/x/fk.git\n")
+        o = io.StringIO()
+        with redirect_stdout(o):
+            gb_main(["--box", str(box), "--projects", str(other_ini), "status", "fk", "--json", "--no-fetch"])
+        ok(json.loads(o.getvalue())[0]["dir"] == str(root / "fiber-kit"),
+           "another projects.ini's fk (another url) keeps its own dir")
+        rc, out, _ = rg("register", "--forget", "fk")
+        ok(rc == 0 and "forgot fk" in out and rg("status", "fk", "--json", "--no-fetch")[1].count("fk-clone") == 0,
+           "--forget: projects.ini's dir again")
+        shutil.rmtree(root / "other")
+        shutil.move(str(root / "work" / "fk-clone"), str(root / "fiber-kit"))
+        git(root / "fiber-kit", "remote", "rename", "github", "origin")
+        shutil.move(str(root / "fiber-kit"), str(root / "fk renamed"))
+        rc, out, err = rg("status", "fk", "--json", "--no-fetch")
+        row = json.loads(out)[0] if rc == 0 else {}
+        ok(row.get("dir") == str(root / "fk renamed") and "found by its remote" in err,
+           "a clone moved and not recorded: gb finds it by itself, says so on stderr, --json stays JSON")
+        ok("fk renamed" in (cfgdir / "gitbox" / "config.ini").read_text(), "and records it")
+        rg("register", "--forget", "fk")
+        shutil.move(str(root / "fk renamed"), str(root / "fiber-kit"))
 
         print("help, version, usage errors")
         ok(run(box, ini, "version")[1].startswith(f"gitbox {__version__}"), "version")

@@ -38,16 +38,29 @@ class Project:
     remote: str = "origin"
     last: str = ""             # the last id used when projects.ini was written (a floor for `gb next`)
     lexicon_after: str = ""    # run after `gb lexicon update` pins a new cli-lexicon (e.g. uv lock)
+    dir_from: str = "projects.ini"   # or "gb register": where `dir` came from
+    lost: str = ""             # a registered clone that is no longer there
 
 
-def load_projects(ini=None, root=None):
-    """The projects of projects.ini, in its order."""
+def root_dir(ini=None, root=None):
+    """The folder holding the clones: --root, else projects.ini's [settings] root (relative to it)."""
+    if root:
+        return Path(root).expanduser().resolve()
+    ini = Path(ini or home() / "projects.ini")
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(ini, encoding="utf-8")
+    return (ini.parent / cp.get("settings", "root", fallback="..")).resolve()
+
+
+def load_projects(ini=None, root=None, config=None):
+    """The projects of projects.ini, in its order; a clone recorded by `gb register` (your config)
+    takes the place of projects.ini's dir, and its remote if it was found through another one."""
     ini = Path(ini or home() / "projects.ini")
     cp = configparser.ConfigParser(interpolation=None)
     if not cp.read(ini, encoding="utf-8"):
         raise Stop(f"no {ini}", 2)
     top = cp["settings"] if cp.has_section("settings") else {}
-    base = Path(root) if root else (ini.parent / top.get("root", "..")).resolve()
+    base = root_dir(ini, root)
     remote = top.get("remote", "origin")
     out = []
     for key in cp.sections():
@@ -59,6 +72,14 @@ def load_projects(ini=None, root=None):
                            aliases=s.get("aliases", "").split(), check=s.get("check", ""),
                            remote=s.get("remote", remote), last=s.get("last", ""),
                            lexicon_after=s.get("lexicon_after", "")))
+    reg = registered(config)
+    for p in out:
+        if p.key in reg and p.url and url_key(reg[p.key][2]) == url_key(p.url):   # this project, not a namesake
+            d, r, _ = reg[p.key]
+            if (d / ".git").exists():
+                p.dir, p.dir_from, p.remote = d, "gb register", r or p.remote
+            else:
+                p.lost = str(d)
     return out
 
 
@@ -136,7 +157,9 @@ def out(repo, *args):
 def state(p: Project, fetch=True):
     """(ahead, behind) of the branch against the remote; Stop when the clone is not ready."""
     if not (p.dir / ".git").exists():
-        raise Stop(f"{p.key}: no clone at {p.dir} (projects.ini: dir, [settings] root)", 2)
+        gone = f"; the clone gb register recorded, {p.lost}, is gone" if p.lost else ""
+        raise Stop(f"{p.key}: no clone at {p.dir}{gone}: gb register finds the clones whatever their "
+                   "folders are called", 2)
     gd = Path(out(p.dir, "rev-parse", "--absolute-git-dir"))
     if (gd / "rebase-apply").exists() or (gd / "rebase-merge").exists():
         raise Stop(f"{p.key}: a git am or rebase is under way in {p.dir}: finish or abort it", 2)
@@ -253,12 +276,109 @@ def set_box(folder, path=None, dry_run=False):
     else:
         cp.set("gb", "box", str(folder))
     if not dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + f".tmp{os.getpid()}")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("# gb's settings for you (gb set box DIR); not part of any repository\n")
-            cp.write(fh)
-        os.replace(tmp, path)
+        _write_user(cp, path)
+    return path
+
+
+def _write_user(cp, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("# gb's settings for you (gb set box DIR, gb register); not part of any repository\n")
+        cp.write(fh)
+    os.replace(tmp, path)
+
+
+# ── where the clones are: gb register ─────────────────────────────────────────
+def url_key(url):
+    """github.com/gravios/fiber-kit for the https://, ssh:// and git@ forms of one repository (a local
+    path as it is, without .git)."""
+    u = url.strip().rstrip("/")
+    u = u[:-4] if u.endswith(".git") else u
+    for prefix in ("https://", "http://", "ssh://git@", "ssh://", "git@"):
+        if u.startswith(prefix):
+            u = u[len(prefix):]
+            break
+    host = u.split("/", 1)[0]
+    if ":" in host and "." in host.split(":", 1)[0]:
+        u = u.replace(":", "/", 1)                    # git@github.com:Gravios/x -> github.com/Gravios/x
+    return u.lower()
+
+
+def remotes(d):
+    """{remote name: url} of the clone at d."""
+    r = git(d, "config", "--get-regexp", r"^remote\..*\.url$", check=False)
+    out = {}
+    for line in r.stdout.splitlines():
+        k, _, v = line.partition(" ")
+        out[k[len("remote."):-len(".url")]] = v.strip()
+    return out
+
+
+def clones(folders, depth=2):
+    """The git clones in `folders` (a folder that is itself a clone counts) and below them, `depth`
+    levels down; not inside a clone (its submodules are not projects of their own), not into hidden
+    folders or links."""
+    found = []
+
+    def walk(d, left):
+        if (d / ".git").exists():
+            found.append(d.resolve())
+            return
+        if left <= 0:
+            return
+        try:
+            subs = sorted(x for x in d.iterdir() if x.is_dir() and not x.is_symlink() and not x.name.startswith("."))
+        except OSError:
+            return
+        for x in subs:
+            walk(x, left - 1)
+    for f in folders:
+        walk(Path(f).expanduser(), depth)
+    return list(dict.fromkeys(found))
+
+
+def match_clones(projects, found):
+    """{project key: [(clone, remote name)]}: the clones whose remote is the project's url."""
+    want = {url_key(p.url): p for p in projects if p.url}
+    out = {p.key: [] for p in projects}
+    for d in found:
+        for name, url in remotes(d).items():
+            p = want.get(url_key(url))
+            if p and all(c != d for c, _ in out[p.key]):
+                out[p.key].append((d, name))
+    return out
+
+
+def registered(config=None):
+    """{project key: (its clone, its remote or "", the project's url)} recorded by gb register in your
+    config.  A record applies only to a project of the same url (another projects.ini's namesake keeps
+    its own dir)."""
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(Path(config or user_config()), encoding="utf-8")
+    return {s[len("project "):]: (Path(cp[s]["dir"]), cp[s].get("remote", ""), cp[s].get("url", ""))
+            for s in cp.sections() if s.startswith("project ") and cp[s].get("dir")}
+
+
+def record(entries, forget=(), config=None, dry_run=False):
+    """Write {key: (clone, remote, url)} as [project KEY] sections of your config, and drop `forget`."""
+    path = Path(config or user_config())
+    cp = configparser.ConfigParser(interpolation=None)
+    cp.read(path, encoding="utf-8")
+    for k in forget:
+        cp.remove_section(f"project {k}")
+    for k, (d, r, url) in entries.items():
+        s = f"project {k}"
+        if not cp.has_section(s):
+            cp.add_section(s)
+        cp.set(s, "url", url)
+        cp.set(s, "dir", str(d))
+        if r and r != "origin":
+            cp.set(s, "remote", r)
+        else:
+            cp.remove_option(s, "remote")
+    if not dry_run:
+        _write_user(cp, path)
     return path
 
 

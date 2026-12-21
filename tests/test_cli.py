@@ -21,6 +21,9 @@ sys.path.insert(0, str(ROOT))
 from gitbox.cli import build_parser, lexicon_module  # noqa: E402
 from gitbox.cli import main as gb_main  # noqa: E402
 
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="gitbox-cfg-")   # never the real ~/.config
+os.environ["APPDATA"] = os.environ["XDG_CONFIG_HOME"]
+os.environ.pop("GITBOX_BOX", None)
 fails = 0
 
 

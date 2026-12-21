@@ -44,8 +44,29 @@ box`, run `gb install completion` again so tab completion lists the new box's fi
 the clone it was installed from (`GITBOX_HOME=<clone>` points it at another); without installing,
 `python3 -m gitbox` in the clone runs it too.
 
-If a clone's folder has another name, set its `dir` in [projects.ini](projects.ini); if the clones
-are elsewhere, set `root` there (or pass `--root`). Each clone pushes to its `origin`. Python 3.9
+### Where the clones are
+
+A clone's folder need not have the project's name, nor sit where [projects.ini](projects.ini) says
+(`root` + `dir`). gb knows a project's clone by its remote: the clone whose remote (any of them) is
+the project's `url`, in its https, ssh or `git@` form.
+
+```bash
+gb register                  # look under the clones' folder (projects.ini's root), two levels down
+gb register ~/src ~/work     # look there instead
+gb register ~/src/my-fk      # this clone, when there are several of a project
+gb register -n               # what would be recorded
+gb register --forget fk      # projects.ini's dir again
+```
+
+It records each project's clone (and its remote, if not `origin`) in your own config,
+`~/.config/gitbox/config.ini`, not in projects.ini. It does not look inside a clone (a submodule is
+not a project of its own). A project with several clones: projects.ini's dir, or the one recorded
+before, if it is among them; else gb names them and records none (exit 1) until you name one. When a
+project's clone is not where gb expects and nothing is recorded, every gb command looks for it once
+by itself, records it if there is exactly one, and says so on stderr. A record applies only to a
+project with the same url, so another projects.ini with the same keys keeps its own folders.
+
+Each clone pushes to its `origin` (or the remote it was found through). Python 3.9
 or newer; its one dependency is cli-lexicon (the command-line vocabulary gb shares with fk, ndm, fdlc,
 mufasa and ns3sb), installed at the commit of its submodule `external/cli-lexicon`, like the other
 projects; in a clone you already have, `git pull` and `git submodule update --init
@@ -86,6 +107,7 @@ run `gb apply` again.
 | `gb next [PROJECT]` | the next id of a project, for naming a new file |
 | `gb push [PROJECT]` | push clones left ahead of their remote |
 | `gb set box [DIR] [--reset] [-n]` | the folder the patches are put in (no DIR: which it is and why) |
+| `gb register [DIR...] [-n] [--forget P]` | find each project's clone by its remote, whatever its folder is called |
 | `gb doctor [--json]` | whether gb can work here: Python, git, cli-lexicon, the box, each project's clone |
 | `gb completion SHELL`, `gb install completion [--shell S] [-n]` | tab completion |
 | `gb help [verb]`, `gb version` | |
