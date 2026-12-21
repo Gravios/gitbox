@@ -4,3 +4,5 @@
 /*.bundle
 /applied/
 __pycache__/
+gitbox.egg-info/
+build/

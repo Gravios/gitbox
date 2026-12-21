@@ -116,7 +116,9 @@ def items(projects, box):
 
 # ── git ───────────────────────────────────────────────────────────────────────
 def git(repo, *args, check=True, input=None):
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, input=input)
+    # surrogateescape: a history may hold bytes that are not UTF-8; they pass through unchanged
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, input=input,
+                       encoding="utf-8", errors="surrogateescape")
     if check and r.returncode:
         raise Stop(f"git {' '.join(args)} in {repo}: {(r.stderr or r.stdout).strip()}", 1)
     return r
@@ -177,8 +179,15 @@ def applied(p: Project, it: Item, branch_ids, ref="HEAD"):
 
 
 def branch_patch_ids(p: Project, ref="HEAD"):
-    log = git(p.dir, "log", "-p", "--no-color", "--format=commit %H", f"-n{LOG_DEPTH}", ref).stdout
-    return patch_ids(p.dir, log) if log else set()
+    """{patch-id} of the branch's last LOG_DEPTH commits: git log -p piped into git patch-id, as bytes."""
+    log = subprocess.Popen(["git", "-C", str(p.dir), "log", "-p", "--no-color", "--format=commit %H",
+                            f"-n{LOG_DEPTH}", ref], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    pid = subprocess.run(["git", "-C", str(p.dir), "patch-id", "--stable"], stdin=log.stdout,
+                         capture_output=True)
+    log.stdout.close()
+    if log.wait() or pid.returncode:
+        raise Stop(f"{p.key}: git log | git patch-id failed in {p.dir}", 1)
+    return {line.split()[0] for line in pid.stdout.decode("ascii", "replace").splitlines() if line.strip()}
 
 
 def apply_one(p: Project, it: Item):

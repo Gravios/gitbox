@@ -151,7 +151,7 @@ def cmd_apply(a, projects):
             say(f"{p.key}: fast-forwarded {behind} commit(s) from {p.remote}/{p.branch}")
         ref = f"{p.remote}/{p.branch}" if a.dry_run else "HEAD"     # a dry run does not fast-forward
         ids = branch_patch_ids(p, ref)
-        done = []
+        done, would = [], 0
         for it in good[p.key]:
             if applied(p, it, ids, ref):
                 say(f"{p.key}: {it.path.name}: on {p.branch} already, skipped")
@@ -159,13 +159,17 @@ def cmd_apply(a, projects):
                 continue
             if a.dry_run:
                 say(f"{p.key}: would apply {it.path.name}")
+                would += 1
                 continue
             apply_one(p, it)
             say(f"{p.key}: applied {it.path.name}")
             done.append(it)
             ids = branch_patch_ids(p)
         if a.dry_run:
-            say(f"{p.key}: would " + ("not push (--no-push)" if a.no_push else f"push to {p.remote}/{p.branch}"))
+            if not would:
+                say(f"{p.key}: nothing to apply: its files would go to applied/")
+            else:
+                say(f"{p.key}: would " + ("not push (--no-push)" if a.no_push else f"push to {p.remote}/{p.branch}"))
             continue
         if p.check:
             say(f"{p.key}: check: {p.check}")

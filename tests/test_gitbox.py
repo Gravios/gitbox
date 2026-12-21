@@ -84,8 +84,14 @@ id = 122[a-z]{{2}}
             subprocess.run(["git", "clone", "-q", str(bare), str(root / name)], check=True, capture_output=True)
             heads[name] = git(a, "rev-parse", "HEAD")
 
-        # the author's changes, named by NAMING.md
+        # a history with bytes that are not UTF-8 (neurosuite-3 has such): gb reads past them
         a = author / "fiber-kit"
+        (a / "latin1.txt").write_bytes(b"caf\xe9 \xe1\n")
+        git(a, "add", "latin1.txt")
+        git(a, "commit", "-qm", "latin-1 bytes")
+        git(a, "push", "-q", "origin", "main")
+        heads["fiber-kit"] = git(a, "rev-parse", "HEAD")
+        # the author's changes, named by NAMING.md
         commit(a, "a.txt", "a\n", "fk: a")
         git(a, "format-patch", "-q", "-1", "-o", str(tmp))
         shutil.move(str(next(tmp.glob("0001-*.patch"))), box / "fk-0001-add-a.patch")
