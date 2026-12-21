@@ -2,7 +2,7 @@
 
 The box for changes between machines: patches, mboxes and bundles for cli-lexicon, fiber-kit,
 neurosuite-3, FreeDLC, mufasa, ns3-sort-bench and gitbox itself, named one way
-([NAMING.md](NAMING.md)), and `gitbox.py`, which applies them to their projects and pushes them.
+([NAMING.md](NAMING.md)), and `gb`, which applies them to their projects and pushes them.
 
 ## Set up
 
@@ -22,24 +22,27 @@ gitbox sits in the folder that holds the projects' clones:
 ```bash
 cd ~/code
 git clone https://github.com/Gravios/gitbox.git
-ln -s ~/code/gitbox/gitbox.py ~/.local/bin/gitbox     # optional: `gitbox` on the PATH
+pip install -e gitbox       # the gb command; editable, so gb finds this folder and follows its updates
 ```
+
+`gb` works on the folder it was installed from; `GITBOX_HOME=<folder>` points it at another one.
+Without installing, `python3 -m gitbox` in the folder runs it too.
 
 If a clone's folder has another name, set its `dir` in [projects.ini](projects.ini); if the clones
 are elsewhere, set `root` there (or pass `--root`). Each clone pushes to its `origin`. Python 3.9
-or newer, nothing to install.
+or newer; gitbox has no dependencies.
 
 ## Use
 
 Put the files in `gitbox/`, then:
 
 ```bash
-gitbox list          # what is here, in the order it would be applied; names that do not follow NAMING.md
-gitbox apply -n      # what would happen: nothing changes
-gitbox apply         # apply and push
+gb list          # what is here, in the order it would be applied; names that do not follow NAMING.md
+gb apply -n      # what would happen: nothing changes
+gb apply         # apply and push
 ```
 
-`gitbox apply` takes the projects in the order of `projects.ini` (cli-lexicon first: the others
+`gb apply` takes the projects in the order of `projects.ini` (cli-lexicon first: the others
 pin its commits), and within a project the files in the order of their id. For each project:
 
 1. the clone must be on its branch (`main`), with nothing staged and no `git am` or rebase under
@@ -53,15 +56,15 @@ pin its commits), and within a project the files in the order of their id. For e
 
 At the first file that does not apply, `git am --abort` puts the clone back and gitbox stops: the
 projects after it may depend on it. The file stays in `gitbox/`; fix it, or apply it by hand, and
-run `gitbox apply` again.
+run `gb apply` again.
 
 | | |
 |---|---|
-| `gitbox apply fk ns` | only these projects |
-| `gitbox apply --no-push` | apply, push later with `gitbox push` |
-| `gitbox status` | each clone: its branch against the remote, the files waiting for it |
-| `gitbox push [PROJECT]` | push clones left ahead of their remote |
-| `gitbox help [verb]`, `gitbox version` | |
+| `gb apply fk ns` | only these projects |
+| `gb apply --no-push` | apply, push later with `gb push` |
+| `gb status` | each clone: its branch against the remote, the files waiting for it |
+| `gb push [PROJECT]` | push clones left ahead of their remote |
+| `gb help [verb]`, `gb version` | |
 
 Exit status: 0 done; 1 a file did not apply, a check failed or a push failed; 2 a usage error or a
 clone that is not ready.

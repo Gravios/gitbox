@@ -1,0 +1,227 @@
+"""gb (gitbox): apply the patches, mboxes and bundles in this folder to their projects, and push them.
+
+The files are named by NAMING.md (<project>-<id>[-<last id>]-<what>.<kind>); projects.ini says
+where each project's clone is and the order they are applied in.  For each project, in that order:
+
+  1. its clone is checked: on its branch, nothing staged, no git am or rebase under way, not ahead
+     of its remote (commits not pushed: `gb push` them first, or drop them);
+  2. it is fast-forwarded to its remote branch (`git fetch`, `git merge --ff-only`);
+  3. its files are applied in the order of their id: a .patch or .mbox with `git am`, a .bundle by
+     fetching it and fast-forwarding (its commits keep their hashes).  A file whose commits are
+     already on the branch (same patch-id, or the bundle's tip) is skipped;
+  4. the project's `check` command, if it has one, runs;
+  5. the branch is pushed, and the files go to applied/<date>/.
+
+At the first failure (a patch that does not apply: `git am --abort` puts the clone back), gitbox
+stops: the projects after it may depend on it (they pin cli-lexicon's commits).  The failed file
+stays here.
+
+    gb list                 the files here, their project and order; names that do not follow
+                                NAMING.md, and why
+    gb status               each project: its clone, its branch against the remote, its files
+    gb apply [-n] [--no-push] [PROJECT ...]
+                                apply (and push); -n: say what would happen, change nothing
+    gb push [PROJECT ...]   push projects left ahead of their remote (after apply --no-push)
+    gb help [verb]  |  gb version  |  -V
+
+Exit status: 0 done, 1 a file did not apply or a push failed (gitbox stopped there), 2 a usage
+error or a project that is not ready.  Python 3.9+, the standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+from . import __version__
+from .core import (
+    Stop,
+    applied,
+    apply_one,
+    archive,
+    branch_patch_ids,
+    git,
+    home,
+    items,
+    load_projects,
+    push,
+    state,
+)
+
+
+# ── the verbs ─────────────────────────────────────────────────────────────────
+def say(msg=""):
+    print(msg, flush=True)
+
+
+def chosen(projects, names):
+    if not names:
+        return projects
+    by = {w.lower(): p for p in projects for w in [p.key, *p.aliases, p.dir.name]}
+    unknown = [n for n in names if n.lower() not in by]
+    if unknown:
+        raise Stop(f"no project {', '.join(unknown)}: one of {', '.join(p.key for p in projects)}", 2)
+    want = {by[n.lower()].key for n in names}
+    return [p for p in projects if p.key in want]
+
+
+def cmd_list(a, projects):
+    good, bad = items(projects, a.box)
+    n = 0
+    for p in projects:
+        for it in good[p.key]:
+            n += 1
+            rng = it.first if it.first == it.last else f"{it.first}-{it.last}"
+            note = f"   (old prefix {it.alias}: use {p.key})" if it.alias else ""
+            say(f"{n:3d}  {p.key:12s} {rng:11s} {it.kind[1:]:6s} {it.path.name}{note}")
+    for f, why in bad:
+        say(f"  -  not applied: {f.name}: {why}")
+    if not n and not bad:
+        say(f"nothing here ({a.box})")
+    return 0
+
+
+def cmd_status(a, projects):
+    good, bad = items(projects, a.box)
+    for p in chosen(projects, a.project):
+        try:
+            ahead, behind = state(p, fetch=not a.no_fetch)
+            line = f"{p.branch}, " + ("level with" if not (ahead or behind) else
+                                      f"{ahead} ahead, {behind} behind") + f" {p.remote}/{p.branch}"
+        except Stop as e:
+            line = f"not ready: {e}"
+        waiting = ", ".join(it.path.name for it in good[p.key]) or "no files"
+        say(f"{p.key:12s} {p.dir}\n{'':12s} {line}\n{'':12s} {waiting}")
+    for f, why in bad:
+        say(f"not applied: {f.name}: {why}")
+    return 0
+
+
+def cmd_apply(a, projects):
+    good, bad = items(projects, a.box)
+    for f, why in bad:
+        say(f"gb: not applied: {f.name}: {why}")
+    todo = [p for p in chosen(projects, a.project) if good[p.key]]
+    if not todo:
+        say("gb: nothing to apply" + (f" for {', '.join(a.project)}" if a.project else ""))
+        return 0
+    for p in todo:
+        ahead, behind = state(p, fetch=True)
+        if ahead:
+            raise Stop(f"{p.key}: {p.dir} has {ahead} commit(s) not on {p.remote}/{p.branch}: "
+                       f"gb push {p.key}, or drop them, first", 2)
+        if a.dry_run:
+            say(f"{p.key}: would fast-forward {behind} commit(s)" if behind else f"{p.key}: level with {p.remote}")
+        elif behind:
+            git(p.dir, "merge", "--ff-only", "-q", f"{p.remote}/{p.branch}")
+            say(f"{p.key}: fast-forwarded {behind} commit(s) from {p.remote}/{p.branch}")
+        ref = f"{p.remote}/{p.branch}" if a.dry_run else "HEAD"     # a dry run does not fast-forward
+        ids = branch_patch_ids(p, ref)
+        done = []
+        for it in good[p.key]:
+            if applied(p, it, ids, ref):
+                say(f"{p.key}: {it.path.name}: on {p.branch} already, skipped")
+                done.append(it)
+                continue
+            if a.dry_run:
+                say(f"{p.key}: would apply {it.path.name}")
+                continue
+            apply_one(p, it)
+            say(f"{p.key}: applied {it.path.name}")
+            done.append(it)
+            ids = branch_patch_ids(p)
+        if a.dry_run:
+            say(f"{p.key}: would " + ("not push (--no-push)" if a.no_push else f"push to {p.remote}/{p.branch}"))
+            continue
+        if p.check:
+            say(f"{p.key}: check: {p.check}")
+            r = subprocess.run(p.check, shell=True, cwd=p.dir)
+            if r.returncode:
+                raise Stop(f"{p.key}: the check failed (exit {r.returncode}); the commits are applied, not "
+                           f"pushed: gb push {p.key} once it passes", 1)
+        ahead, _ = state(p, fetch=False)
+        if ahead and not a.no_push:
+            push(p, say)
+        elif ahead:
+            say(f"{p.key}: {ahead} commit(s) applied, not pushed (--no-push): gb push {p.key}")
+        dest = archive(done, a.box)
+        say(f"{p.key}: {len(done)} file(s) to {dest.relative_to(Path(a.box))}/")
+    return 0
+
+
+def cmd_push(a, projects):
+    pushed = 0
+    for p in chosen(projects, a.project):
+        ahead, behind = state(p, fetch=True)
+        if behind:
+            raise Stop(f"{p.key}: {behind} commit(s) on {p.remote}/{p.branch} that the clone has not: "
+                       f"pull them first (git -C {p.dir} pull --rebase)", 2)
+        if not ahead:
+            continue
+        if a.dry_run:
+            say(f"{p.key}: would push {ahead} commit(s) to {p.remote}/{p.branch}")
+            continue
+        push(p, say)
+        pushed += 1
+    if not pushed and not a.dry_run:
+        say("gb: nothing to push")
+    return 0
+
+
+def cmd_version(a, projects):
+    say(f"gitbox {__version__} ({Path(__file__).resolve().parent})")
+    return 0
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="gb", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-V", "--version", action="store_true", help="the version (= gb version)")
+    ap.add_argument("--box", default=None, metavar="DIR",
+                    help="the folder holding the files (default: the gitbox folder, $GITBOX_HOME)")
+    ap.add_argument("--projects", default=None, metavar="INI", help="the project table (default: projects.ini)")
+    ap.add_argument("--root", default=None, metavar="DIR",
+                    help="the folder holding the clones (default: projects.ini's [settings] root)")
+    sub = ap.add_subparsers(dest="cmd", metavar="<verb>")
+    sub.add_parser("list", help="the files here, their project and order; names not following NAMING.md")
+    p = sub.add_parser("status", help="each project: its clone, its branch against the remote, its files")
+    p.add_argument("project", nargs="*", help="a project's key (default: all)")
+    p.add_argument("--no-fetch", action="store_true", help="do not fetch the remotes first")
+    p = sub.add_parser("apply", help="apply the files to their projects, then push")
+    p.add_argument("project", nargs="*", help="only these projects (default: every one with files)")
+    p.add_argument("-n", "--dry-run", action="store_true", help="say what would happen, change nothing")
+    p.add_argument("--no-push", action="store_true", help="apply, but leave the pushing to `gb push`")
+    p = sub.add_parser("push", help="push projects left ahead of their remote")
+    p.add_argument("project", nargs="*", help="only these projects (default: all)")
+    p.add_argument("-n", "--dry-run", action="store_true", help="say what would be pushed, push nothing")
+    p = sub.add_parser("help", help="the verbs, or one verb's help")
+    p.add_argument("topic", nargs="?", help="a verb")
+    sub.add_parser("version", help="the version")
+    return ap, sub
+
+
+def main(argv=None):
+    ap, sub = build_parser()
+    a = ap.parse_args(argv)
+    if a.version:
+        a.cmd = "version"
+    if a.cmd in (None, "help"):
+        topic = getattr(a, "topic", None)
+        if topic and topic not in sub.choices:
+            print(f"gb: no verb {topic!r}: gb help", file=sys.stderr)
+            return 2
+        (sub.choices[topic] if topic else ap).print_help()
+        return 0
+    try:
+        a.box = str(Path(a.box).resolve()) if a.box else str(home())
+        projects = load_projects(a.projects, a.root)
+        return {"list": cmd_list, "status": cmd_status, "apply": cmd_apply, "push": cmd_push,
+                "version": cmd_version}[a.cmd](a, projects)
+    except Stop as e:
+        print(f"gb: {e}", file=sys.stderr)
+        return e.status
+
+
+if __name__ == "__main__":
+    sys.exit(main())

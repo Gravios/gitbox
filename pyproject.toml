@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gitbox"
+version = "0.2.0"
+description = "The box of patches, mboxes and bundles for Gravio's projects, and gb, which applies and pushes them"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+gb = "gitbox.cli:main"
+
+[tool.setuptools]
+packages = ["gitbox"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+extend-exclude = ["external"]
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "B", "SIM", "I"]

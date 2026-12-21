@@ -14,7 +14,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import gitbox  # noqa: E402
+from gitbox import __version__  # noqa: E402
+from gitbox.cli import main as gb_main  # noqa: E402
 
 fails = 0
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
@@ -42,7 +43,7 @@ def commit(repo, name, text, msg):
 def run(box, ini, *argv):
     o, e = io.StringIO(), io.StringIO()
     with redirect_stdout(o), redirect_stderr(e):
-        rc = gitbox.main(["--box", str(box), "--projects", str(ini), *argv])
+        rc = gb_main(["--box", str(box), "--projects", str(ini), *argv])
     return rc, o.getvalue(), e.getvalue()
 
 
@@ -179,7 +180,7 @@ id = 122[a-z]{{2}}
         commit(author / "fiber-kit", "f.txt", "f\n", "fk: f")
         (box / "fk-0006-add-f.patch").write_text(git(author / "fiber-kit", "format-patch", "--stdout", "-1") + "\n")
         rc, _, err = run(box, ini, "apply", "fk")
-        ok(rc == 2 and "1 commit(s) not on origin/main: gitbox push fk" in err, "ahead: exit 2, says gitbox push")
+        ok(rc == 2 and "1 commit(s) not on origin/main: gb push fk" in err, "ahead: exit 2, says gb push")
         rc, out, _ = run(box, ini, "push")
         log = git(remotes / "fiber-kit.git", "log", "--format=%s", "main")
         ok(rc == 0 and "fk: pushed" in out and "fk: e" in log, "gitbox push pushes it")
@@ -195,7 +196,7 @@ id = 122[a-z]{{2}}
         ok(rc == 0 and "fk: f" in git(remotes / "fiber-kit.git", "log", "--format=%s", "main"), "pushed once it passes")
 
         print("help, version, usage errors")
-        ok(run(box, ini, "version")[1].startswith(f"gitbox {gitbox.__version__}"), "version")
+        ok(run(box, ini, "version")[1].startswith(f"gitbox {__version__}"), "version")
         ok(run(box, ini, "help", "nope")[0] == 2, "help on an unknown verb: exit 2")
         ok(run(box, ini, "apply", "nope")[0] == 2, "an unknown project: exit 2")
     finally:

@@ -1,0 +1,226 @@
+"""gitbox's core: the projects (projects.ini), the names (NAMING.md), git, applying one file."""
+from __future__ import annotations
+
+import configparser
+import datetime as dt
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+KINDS = (".patch", ".mbox", ".bundle")
+WHAT = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+LOG_DEPTH = 2000                # commits of the branch whose patch-ids say "already applied"
+
+
+class Stop(Exception):
+    """A project is not ready, or a step failed: (message, exit status)."""
+
+    def __init__(self, message, status=1):
+        super().__init__(message)
+        self.status = status
+
+
+# ── the projects ──────────────────────────────────────────────────────────────
+@dataclass
+class Project:
+    key: str
+    dir: Path
+    url: str
+    branch: str
+    id_re: str
+    aliases: list = field(default_factory=list)
+    check: str = ""
+    remote: str = "origin"
+
+
+def load_projects(ini=None, root=None):
+    """The projects of projects.ini, in its order."""
+    ini = Path(ini or home() / "projects.ini")
+    cp = configparser.ConfigParser(interpolation=None)
+    if not cp.read(ini, encoding="utf-8"):
+        raise Stop(f"no {ini}", 2)
+    top = cp["settings"] if cp.has_section("settings") else {}
+    base = Path(root) if root else (ini.parent / top.get("root", "..")).resolve()
+    remote = top.get("remote", "origin")
+    out = []
+    for key in cp.sections():
+        if key == "settings":
+            continue
+        s = cp[key]
+        out.append(Project(key=key, dir=base / s.get("dir", key), url=s.get("url", ""),
+                           branch=s.get("branch", "main"), id_re=s.get("id", "[0-9]{4}"),
+                           aliases=s.get("aliases", "").split(), check=s.get("check", ""),
+                           remote=s.get("remote", remote)))
+    return out
+
+
+# ── the names ─────────────────────────────────────────────────────────────────
+@dataclass
+class Item:
+    path: Path
+    project: Project
+    first: str
+    last: str
+    what: str
+    kind: str
+    alias: str = ""            # the old prefix the name used, if any
+
+
+def parse(path, projects):
+    """An Item, or the reason the name does not follow NAMING.md (a str)."""
+    name = Path(path).name
+    stem, kind = os.path.splitext(name)
+    if kind not in KINDS:
+        return f"not a {', '.join(KINDS)} file"
+    prefixes = sorted(((w, p) for p in projects for w in [p.key, *p.aliases]), key=lambda x: -len(x[0]))
+    for word, p in prefixes:
+        if not stem.startswith(word + "-"):
+            continue
+        m = re.fullmatch(rf"({p.id_re})(?:-({p.id_re}))?-({WHAT})", stem[len(word) + 1:])
+        if m:
+            return Item(Path(path), p, m.group(1), m.group(2) or m.group(1), m.group(3), kind,
+                        "" if word == p.key else word)
+        rest = stem[len(word) + 1:]
+        if not re.match(rf"({p.id_re})(-|$)", rest):
+            return f"{p.key}'s id is {p.id_re}, here {rest.split('-')[0]!r}"
+        return f"<what> after the id: lowercase words, digits and '-' ({rest!r})"
+    if "_" in stem:
+        return "'_' instead of '-'"
+    keys = ", ".join(p.key for p in projects)
+    return f"no project first: it starts with one of {keys}"
+
+
+def files(box):
+    return sorted(p for p in Path(box).iterdir() if p.is_file() and p.suffix in KINDS)
+
+
+def items(projects, box):
+    """(the items by project, in projects.ini's order and then by id; [(path, why)] not following)"""
+    good, bad = {p.key: [] for p in projects}, []
+    for f in files(box):
+        it = parse(f, projects)
+        if isinstance(it, str):
+            bad.append((f, it))
+        else:
+            good[it.project.key].append(it)
+    for v in good.values():
+        v.sort(key=lambda i: (i.first, i.last, i.path.name))
+    return good, bad
+
+
+# ── git ───────────────────────────────────────────────────────────────────────
+def git(repo, *args, check=True, input=None):
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, input=input)
+    if check and r.returncode:
+        raise Stop(f"git {' '.join(args)} in {repo}: {(r.stderr or r.stdout).strip()}", 1)
+    return r
+
+
+def out(repo, *args):
+    return git(repo, *args).stdout.strip()
+
+
+def state(p: Project, fetch=True):
+    """(ahead, behind) of the branch against the remote; Stop when the clone is not ready."""
+    if not (p.dir / ".git").exists():
+        raise Stop(f"{p.key}: no clone at {p.dir} (projects.ini: dir, [settings] root)", 2)
+    gd = Path(out(p.dir, "rev-parse", "--absolute-git-dir"))
+    if (gd / "rebase-apply").exists() or (gd / "rebase-merge").exists():
+        raise Stop(f"{p.key}: a git am or rebase is under way in {p.dir}: finish or abort it", 2)
+    branch = out(p.dir, "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != p.branch:
+        raise Stop(f"{p.key}: {p.dir} is on {branch}, not {p.branch}: git -C {p.dir} switch {p.branch}", 2)
+    if git(p.dir, "diff", "--cached", "--quiet", check=False).returncode:
+        raise Stop(f"{p.key}: changes staged in {p.dir}: commit or unstage them", 2)
+    if fetch:
+        git(p.dir, "fetch", "-q", p.remote, p.branch)
+    up = f"{p.remote}/{p.branch}"
+    ahead, behind = (int(x) for x in out(p.dir, "rev-list", "--left-right", "--count", f"HEAD...{up}").split())
+    return ahead, behind
+
+
+def patch_ids(repo, text):
+    """{patch-id} of the patches in a diff or mbox text."""
+    r = git(repo, "patch-id", "--stable", input=text)
+    return {line.split()[0] for line in r.stdout.splitlines() if line.strip()}
+
+
+def split_mbox(path):
+    """The patches of a .patch or .mbox file, one text each."""
+    text = Path(path).read_text(encoding="utf-8", errors="surrogateescape")
+    parts = re.split(r"(?m)^(?=From [0-9a-f]{40} )", text)
+    return [p for p in parts if p.strip()]
+
+
+def applied(p: Project, it: Item, branch_ids, ref="HEAD"):
+    """True: every commit of the file is on the branch (`ref`) already; False: none is; Stop: some are."""
+    if it.kind == ".bundle":
+        heads = out(p.dir, "bundle", "list-heads", str(it.path)).split()
+        tip = heads[0] if heads else ""
+        if not tip or git(p.dir, "cat-file", "-e", f"{tip}^{{commit}}", check=False).returncode:
+            return False                                    # its commits are not in the clone yet
+        return git(p.dir, "merge-base", "--is-ancestor", tip, ref, check=False).returncode == 0
+    ids = [next(iter(patch_ids(p.dir, part)), None) for part in split_mbox(it.path)]
+    on = [i in branch_ids for i in ids if i]
+    if on and all(on):
+        return True
+    if any(on):
+        raise Stop(f"{it.path.name}: {sum(on)} of its {len(on)} commits are on {p.branch} already, "
+                   "the others not: apply the rest by hand", 1)
+    return False
+
+
+def branch_patch_ids(p: Project, ref="HEAD"):
+    log = git(p.dir, "log", "-p", "--no-color", "--format=commit %H", f"-n{LOG_DEPTH}", ref).stdout
+    return patch_ids(p.dir, log) if log else set()
+
+
+def apply_one(p: Project, it: Item):
+    if it.kind == ".bundle":
+        git(p.dir, "bundle", "verify", "-q", str(it.path))
+        git(p.dir, "fetch", "-q", str(it.path), f"{p.branch}:refs/gitbox/incoming")
+        r = git(p.dir, "merge", "--ff-only", "-q", "refs/gitbox/incoming", check=False)
+        git(p.dir, "update-ref", "-d", "refs/gitbox/incoming", check=False)
+        if r.returncode:
+            raise Stop(f"{it.path.name}: does not fast-forward {p.branch}: {r.stderr.strip()}", 1)
+        return
+    r = git(p.dir, "am", "-q", str(it.path), check=False)
+    if r.returncode:
+        git(p.dir, "am", "--abort", check=False)
+        raise Stop(f"{it.path.name}: git am failed in {p.dir}, aborted (the clone is as it was):\n"
+                   f"    {(r.stdout + r.stderr).strip().splitlines()[0] if (r.stdout + r.stderr).strip() else ''}", 1)
+
+
+def archive(its, box, today=None):
+    dest = Path(box) / "applied" / (today or dt.date.today().isoformat())
+    dest.mkdir(parents=True, exist_ok=True)
+    for it in its:
+        target = dest / it.path.name
+        if target.exists():
+            target = dest / f"{it.path.stem}.{dt.datetime.now():%H%M%S}{it.path.suffix}"
+        shutil.move(str(it.path), str(target))
+    return dest
+
+
+
+
+def home():
+    """The gitbox folder (projects.ini, NAMING.md, the files): $GITBOX_HOME, else the folder this
+    package sits in (an editable install, `pip install -e`, or a run from the clone)."""
+    env = os.environ.get("GITBOX_HOME")
+    if env:
+        return Path(env).expanduser().resolve()
+    here = Path(__file__).resolve().parent.parent
+    if (here / "projects.ini").is_file():
+        return here
+    raise Stop("no gitbox folder: set GITBOX_HOME to it, or install gitbox from its clone with pip install -e", 2)
+
+
+def push(p: Project, say=print):
+    r = git(p.dir, "push", p.remote, f"HEAD:{p.branch}", check=False)
+    if r.returncode:
+        raise Stop(f"{p.key}: git push failed: {r.stderr.strip()}", 1)
+    say(f"{p.key}: pushed to {p.remote}/{p.branch}")
